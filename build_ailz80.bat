@@ -1,17 +1,14 @@
-rem set TGT=scsitest
-set TGT=hdd
-
-set TOOL=..\..\tool
-set PASMO=%TOOL%\pasmo\pasmo
-set AILZ80=%TOOL%\AILZ80ASM
-
-%AILZ80% -f -sym -lst -bin -i %TGT%.asm
-if not %errorlevel% == 0 goto ERR
-DEL %TGT%.com
-ren %TGT%.bin %TGT%.com
-goto END
-
-:ERR
-echo error!
-
-:END
+@echo off
+setlocal
+set "TGT=hdd"
+if /I "%~1"=="m2k" set "TGT=hddm2k"
+if not "%~1"=="" if /I not "%~1"=="m2k" (
+    echo Usage: %~nx0 [m2k]
+    exit /b 2
+)
+cd /d "%~dp0"
+if not defined AILZ80ASM if exist "..\..\tool\AILZ80ASM.exe" set "AILZ80ASM=..\..\tool\AILZ80ASM.exe"
+if not defined AILZ80ASM if exist "..\..\tool\AILZ80\AILZ80ASM.exe" set "AILZ80ASM=..\..\tool\AILZ80\AILZ80ASM.exe"
+if not defined AILZ80ASM set "AILZ80ASM=AILZ80ASM.exe"
+"%AILZ80ASM%" -f -sym -lst -bin "%TGT%.com" -i "%TGT%.asm"
+exit /b %errorlevel%

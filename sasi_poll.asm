@@ -9,6 +9,9 @@
 
 ;----------------------------------------------------------------------------
 ;X1turbo I/O assign
+#if exists M2K_BUILD
+; MZ-2000 supplies its own port and phase handling in hddm2k.asm.
+#else
 IO_SASI_DATA		equ	0fd0h
 IO_SASI_STS		equ	0fd1h
 IO_SASI_SEL_OFF		equ	0fd1h
@@ -21,6 +24,7 @@ IO_SASI_STS_CXD		equ	0x08
 IO_SASI_STS_IXO		equ	0x04
 IO_SASI_STS_BSY		equ	0x02
 IO_SASI_STS_REQ		equ	0x01
+#endif
 
 ;----------------------------------------------------------------------------
 ;work area
@@ -108,6 +112,9 @@ sasi_setup_rw6:
 ;out
 ;	CF : 1=timeout error
 ;	A  : SASI BUS status
+#if exists M2K_BUILD
+; Only the SASI ID/LUN and command builders above are shared.
+#else
 sasi_cmd_n_open:
 	ld	(B_SASI_CMD_SIZE),a
 sasi_cmd6_open:
@@ -238,3 +245,4 @@ sasi_reest:
 	djnz	$
 	scf
 	ret
+#endif
