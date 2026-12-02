@@ -2,7 +2,8 @@
 case "${1:-}" in
     "") target=hdd ;;
     m2k) target=hddm2k ;;
-    *) echo "Usage: $0 [m2k]" >&2; exit 2 ;;
+    m7) target=hddm7 ;;
+    *) echo "Usage: $0 [m2k|m7]" >&2; exit 2 ;;
 esac
 cd "$(dirname "$0")" || exit 1
 if [ -z "${AILZ80ASM:-}" ]; then

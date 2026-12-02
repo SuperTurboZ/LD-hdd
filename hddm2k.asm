@@ -1,30 +1,16 @@
 ; LSX-Dodgers MZ-2000 / MZ-1E30-compatible SASI HDD loader.
 ; Reuses the X1 driver's SASI ID/LUN and READ/WRITE(6) packet builder.
+#if exists TARGET_MZ700
+        include "include/ldhdd_target_mz700.inc"
+#else
+        include "include/ldhdd_target_mz2000.inc"
+#endif
+
+; Compatibility flag for the legacy MZ-1E30 polling implementation.
 M2K_BUILD       EQU 1
-M2K_BDOS        EQU 0D306h
-M2K_WBOOT       EQU 0F003h
-M2K_WBOOT_SP    EQU 0D89Dh
-M2K_DPB         EQU 0F200h
-LDSYS           EQU 0D006h
-PROGSZ          EQU 0C00h
-M2K_CURRENT_DPB EQU 0F089h
 CONFIG_SIZE     EQU 16
-M2K_BPB2DPB     EQU 0F0F1h
 ; READ(6)/WRITE(6) have a 21-bit LBA in 256-byte physical blocks.
-SASI_LIMIT_HI   EQU 020h
 BDOS            EQU 5
-PORT_DATA       EQU 0A4h
-PORT_STATUS     EQU 0A5h
-PORT_CTRL       EQU PORT_STATUS
-BSY             EQU 020h
-REQ             EQU 080h
-ACK             EQU 040h
-PH_CMD          EQU 028h
-PH_DATA_IN      EQU 024h
-PH_DATA_OUT     EQU 020h
-PH_STATUS       EQU 02Ch
-PH_MSG          EQU 03Ch
-PHASE_MASK      EQU 0FCh
 
         ORG 0100h
 start:
@@ -36,7 +22,7 @@ start:
         ret nz
         ld sp,installer_stack_end
         ld hl,(BDOS+1)
-        ld de,LDSYS
+        ld de,TARGET_LDSYS
         or a
         sbc hl,de
         jr nz,check_dos
@@ -45,42 +31,51 @@ start:
         ld b,signature_end-signature
         call bytes_equal
         jp nz,unsupported
-        ld hl,(M2K_WBOOT_SP+1)
-        ld de,LDSYS
+#if TARGET_WBOOT_PATCH > 0
+        ld hl,(TARGET_WBOOT_SP+1)
+        ld de,TARGET_LDSYS
         or a
         sbc hl,de
         jp nz,unsupported
+#endif
         ld a,1
         ld (already_installed),a
         jr parse_arguments
 
 check_dos:
         ld hl,(0001h)
-        ld de,M2K_WBOOT
+        ld de,TARGET_WBOOT_ENTRY
         or a
         sbc hl,de
         jp nz,unsupported
         ld hl,(BDOS+1)
-        ld de,M2K_BDOS
+        ld de,TARGET_BDOS_ENTRY
         or a
         sbc hl,de
         jp nz,unsupported
-        ld hl,M2K_BDOS
+        ld hl,TARGET_BDOS_ENTRY
         ld de,dos_bdos_entry
         ld b,3
         call bytes_equal
         jp nz,unsupported
-        ld hl,M2K_WBOOT
+#if exists TARGET_BDOS_BANK_ENTRY
+        ld hl,TARGET_BDOS_BANK_ENTRY
+        ld de,dos_bdos_bank_entry
+        ld b,5
+        call bytes_equal
+        jp nz,unsupported
+#endif
+        ld hl,TARGET_WBOOT_ENTRY
         ld de,dos_wboot_entry
         ld b,3
         call bytes_equal
         jp nz,unsupported
-        ld hl,M2K_WBOOT_SP
+        ld hl,TARGET_WBOOT_SP
         ld de,dos_wboot_start
         ld b,6
         call bytes_equal
         jp nz,unsupported
-        ld hl,M2K_BPB2DPB
+        ld hl,TARGET_BPB2DPB
         ld de,dos_bpb_entry
         ld b,3
         call bytes_equal
@@ -88,9 +83,9 @@ check_dos:
         ld c,06Fh
         call BDOS
         ld a,l
-        cp 4
+        cp TARGET_DOS_MACHINE
         jp nz,unsupported
-        ld hl,0162h
+        ld hl,TARGET_DOS_VERSION
         or a
         sbc hl,de
         jp nz,unsupported
@@ -223,7 +218,7 @@ check_slot:
         add a,a
         add a,a
         ld e,a
-        ld d,high M2K_DPB
+        ld d,high TARGET_DPB
         or a
         sbc hl,de
         jp nz,unsupported
@@ -254,9 +249,9 @@ slot_ready:
         jr nz,probe_disk
 
         ; Copy once. Existing drive callbacks reload their saved configuration.
-        ld hl,0100h+PROGSZ
-        ld de,LDSYS
-        ld bc,mount_configs-LDSYS
+        ld hl,0100h+TARGET_PROGSZ
+        ld de,TARGET_LDSYS
+        ld bc,mount_configs-TARGET_LDSYS
         ldir
 probe_disk:
         ld a,(unit)
@@ -284,7 +279,7 @@ probe_disk:
         or a
         jr nz,try_wrapped
         ld a,(sector+01C8h)
-        cp SASI_LIMIT_HI/2
+        cp TARGET_SASI_LIMIT_HI/2
         jr nc,try_wrapped
         ld hl,(sector+01C6h)
         add hl,hl
@@ -298,7 +293,7 @@ probe_disk:
         or a
         jr nz,try_wrapped
         ld a,(sector+01CCh)
-        cp SASI_LIMIT_HI/2+1
+        cp TARGET_SASI_LIMIT_HI/2+1
         jr nc,try_wrapped
         ld hl,(sector+01CAh)
         add hl,hl
@@ -415,11 +410,13 @@ publish_volume:
         ld a,i
         push af
         di
-        ld hl,LDSYS
-        ld (M2K_WBOOT_SP+1),hl      ; LD SP,nn at the verified warm-boot entry
+        ld hl,TARGET_LDSYS
+#if TARGET_WBOOT_PATCH > 0
+        ld (TARGET_WBOOT_SP+1),hl      ; LD SP,nn at the verified warm-boot entry
+#endif
         ld (BDOS+1),hl              ; CALL 5 chain and new TPA limit
         ld a,0FFh
-        ld (M2K_CURRENT_DPB),a      ; reload the DOS DPB cache on the next request
+        ld (TARGET_CURRENT_DPB),a      ; reload the DOS DPB cache on the next request
         ld hl,resident_write_enabled
         ld de,(dpb_config)
         ld bc,config_end-resident_write_enabled
@@ -668,7 +665,7 @@ physical_size_loop:
         jr nz,physical_size_loop
 physical_size:
         ld a,b
-        cp SASI_LIMIT_HI+1
+        cp TARGET_SASI_LIMIT_HI+1
         jp nc,invalid_bpb
         push bc
         push hl
@@ -691,7 +688,7 @@ check_sasi_limit:
         ld a,(candidate_start+2)
         adc a,b
         jr c,invalid_bpb
-        cp SASI_LIMIT_HI
+        cp TARGET_SASI_LIMIT_HI
         jr c,make_dpb
         jr nz,invalid_bpb
         ld a,h
@@ -705,7 +702,7 @@ bounds_error:
 make_dpb:
         ld iy,sector
         ld ix,dpb
-        jp M2K_BPB2DPB             ; shared LSX FAT12/16 geometry conversion
+        jp TARGET_BPB2DPB             ; shared LSX FAT12/16 geometry conversion
 invalid_bpb:
         scf
         ret
@@ -801,16 +798,20 @@ finish:
         call BDOS
         jp 0
 
-dos_bdos_entry:  db 0C3h,0CCh,0DCh
+#if exists TARGET_BDOS_BANK_ENTRY
+dos_bdos_entry:  db 0C3h
+                 dw TARGET_BDOS_BANK_ENTRY
+dos_bdos_bank_entry: db 0D3h,TARGET_BDOS_BANK_PORT,0C3h
+                     dw TARGET_BDOS_IMPL
+#else
+dos_bdos_entry:  db 0C3h,low TARGET_BDOS_IMPL,high TARGET_BDOS_IMPL
+#endif
 dos_wboot_entry: db 0C3h
-                 dw M2K_WBOOT_SP
-dos_wboot_start: db 031h
-                 dw M2K_BDOS
-                 db 0CDh
-                 dw 0F0DFh
-; Current LSX-Dodgers MZ-2000 builds keep the vector at F0F1h,
-; but BPB2DPB moved from EAA2h to EAB2h.
-dos_bpb_entry:   db 0C3h,0B2h,0EAh
+                 dw TARGET_WBOOT_IMPL
+dos_wboot_start: db TARGET_WBOOT_CHECK0,TARGET_WBOOT_CHECK1
+                 db TARGET_WBOOT_CHECK2,TARGET_WBOOT_CHECK3
+                 db TARGET_WBOOT_CHECK4,TARGET_WBOOT_CHECK5
+dos_bpb_entry:   db 0C3h,low TARGET_BPB2DPB_IMPL,high TARGET_BPB2DPB_IMPL
 signature:       db "M2KHD03"
 signature_end:
 signature_boot:  db 055h,0AAh
@@ -842,20 +843,25 @@ sector_shift:    db 0
 already_installed: db 0
 write_enabled:   db 1
 slot:            dw 0
+#if exists TARGET_MZ700
+msg_usage:       db "Usage: HDDM7 [0-3] [0-255] [drive] [/R|/W]",13,10,"$"
+msg_dos:         db "Unsupported LSX-Dodgers MZ-700/1500 build.",13,10,"$"
+#else
 msg_usage:       db "Usage: HDDM2K [0-3] [0-255] [drive] [/R|/W]",13,10,"$"
 msg_dos:         db "Unsupported LSX-Dodgers MZ-2000 build.",13,10,"$"
+#endif
 msg_slot:        db "Drive is already in use.",13,10,"$"
 msg_io:          db "SASI read failed.",13,10,"$"
 msg_bpb:         db "Unsupported FAT12/FAT16 BPB, partition or FAT header.",13,10,"$"
 msg_ok:          db "SASI drive installed read-only.",13,10,"$"
 msg_write:       db "SASI drive installed read/write.",13,10,"$"
 installer_end:
-        #if installer_end > 0100h+PROGSZ
+        #if installer_end > 0100h+TARGET_PROGSZ
         #error "MZ-2000 installer overlaps the resident payload"
         #endif
 
-        ORG LDSYS,PROGSZ
-        jp M2K_BDOS
+        ORG TARGET_LDSYS,TARGET_PROGSZ
+        jp TARGET_BDOS_ENTRY
 installed_id:
         db "M2KHD03"
 resident_write_enabled:
@@ -1057,12 +1063,12 @@ setup_packet:
         ld a,(B_SASI_CMD6_NOB)
         ld d,a
         ld e,0
-        ld bc,PORT_DATA
+        ld bc,SASI_PORT_DATA
         ld a,(B_SASI_CMD6)
         cp 08h
         jr nz,data_out
 data_in:
-        ld a,PH_DATA_IN
+        ld a,SASI_PH_DATA_IN
         call wait_phase
         jr c,abort_transfer
         in a,(c)
@@ -1074,7 +1080,7 @@ data_in:
         jr nz,data_in
         jr close_bus
 data_out:
-        ld a,PH_DATA_OUT
+        ld a,SASI_PH_DATA_OUT
         call wait_phase
         jr c,abort_transfer
         ld a,(hl)
@@ -1085,12 +1091,12 @@ data_out:
         or e
         jr nz,data_out
 close_bus:
-        ld a,PH_STATUS
+        ld a,SASI_PH_STATUS
         call wait_phase
         jr c,abort_transfer
         in a,(c)
         push af
-        ld a,PH_MSG
+        ld a,SASI_PH_MSG
         call wait_phase
         jr c,abort_status
         in a,(c)
@@ -1118,21 +1124,21 @@ m2k_send_command:
         call wait_free
         ret c
         ld a,(B_SASI_ID)
-        ld bc,PORT_DATA
+        ld bc,SASI_PORT_DATA
         out (c),a
         ld a,020h
         call write_control
-        ld a,BSY
-        ld e,BSY
+        ld a,SASI_BSY
+        ld e,SASI_BSY
         call wait_status
         ld a,0                       ; preserve carry from selection wait
         call write_control
         ret c
         ld hl,B_SASI_CMD6
-        ld bc,PORT_DATA
+        ld bc,SASI_PORT_DATA
         ld d,6
 command_loop:
-        ld a,PH_CMD
+        ld a,SASI_PH_CMD
         call wait_phase
         jr c,reset_bus
         ld a,(hl)
@@ -1146,14 +1152,14 @@ command_loop:
 wait_free:
         xor a
         push de
-        ld e,BSY
+        ld e,SASI_BSY
         call wait_status
         pop de
         ret
 wait_phase:
         push de
-        or REQ
-        ld e,PHASE_MASK              ; includes ACK, expected clear
+        or SASI_REQ
+        ld e,SASI_PHASE_MASK         ; includes ACK, expected clear
         call wait_status
         pop de
         ret
@@ -1165,7 +1171,7 @@ wait_status:
         ld hl,0
 poll_status:
         xor a                        ; IN A,(n) drives A on the upper address byte
-        in a,(PORT_STATUS)
+        in a,(SASI_PORT_STATUS)
         and e
         cp d
         jr z,poll_done
@@ -1190,7 +1196,7 @@ reset_delay:
         scf
         ret
 write_control:
-        ld bc,PORT_CTRL
+        ld bc,SASI_PORT_CTRL
         out (c),a
         ret
 
@@ -1201,10 +1207,10 @@ endadr:
         #if config_end-resident_write_enabled > CONFIG_SIZE
         #error "MZ-2000 per-drive configuration exceeds its slot"
         #endif
-        #if endadr > M2K_BDOS
+        #if endadr > TARGET_BDOS_ENTRY
         #error "MZ-2000 resident payload exceeds its reservation"
         #endif
 
         ; Transient scratch area, past the input COM's resident payload.
-sector              EQU 0100h+PROGSZ+(mount_configs-LDSYS)
+sector              EQU 0100h+TARGET_PROGSZ+(mount_configs-TARGET_LDSYS)
 installer_stack_end EQU sector+2048

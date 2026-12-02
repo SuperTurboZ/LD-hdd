@@ -5,7 +5,13 @@ LSX-Dodgers HDD Controller
 LD-hdd は、X1用のOS、LSX-DodgersにてHDDを扱うためのプログラムです。
 実HDDには対応しておらず、エミュレータ、または、BulePill基板を内蔵したSASIカードでの運用を想定しています。
 
-対象のLSX-Dodgers: 1.58(以降)
+## 対応する LSX-Dodgers
+
+| 対象機種 | ドライバ | 対応バージョン |
+| --- | --- | --- |
+| X1（従来版） | `hdd.com` | 1.58 以降 |
+| MZ-2000 | `hddm2k.com` | 1.62 系のうち、BDOS 入口が `D306h` でドライバの内部アドレス定義と一致する MZ-2000 ビルド |
+| MZ-700/1500 | `hddm7.com` | 1.64 公開版（`676336b`）。同じ 1.64 の再ビルド版は、[DOSを別のソースから再ビルドする場合](#dosを別のソースから再ビルドする場合)を参照 |
 
 ## MZ-2000版
 
@@ -44,6 +50,47 @@ python add_fat12_file.py disk/ldmz2000.d88 ..\LD-hdd\hddm2k.com -o disk/ldmz2000
 `--name` を省略するとホストファイル名を8.3形式で登録します。出力したD88を、エミュレータや実機用の `O:\EmuZ2500\FD\LSX\disk` にコピーして使用してください。
 
 Z80エミュレータ上で現行MZ-2000版のDOSコードと模擬SASI装置を組み合わせ、FAT12/FAT16のディレクトリ検索、ファイル読取り、32 MiB境界をまたぐLBA、4種類の論理セクタサイズ、複数割当と再割当、ファイル書込みとFAT二面の同期、ウォームブート、未接続時の復帰を確認しました。MZ-2000実機とMZ-2500のMZ-2000モードでのSASI I/F動作は未確認です。
+
+## MZ-700/1500版
+
+対応するDOSは、LSX-Dodgers 1.64（公開版のコミット `676336b`）のMZ-700/1500版です。
+
+MZ-1E30互換のSASI I/F向けに、MZ-700/1500用のHDDドライバ `hddm7.com` を生成できます。ドライバ本体はMZ-2000版と共通で、DOSのアドレスなどの機種固有定義は `include/ldhdd_target_mz700.inc` にあります。
+
+```
+build_ailz80.bat m7
+sh build_ailz80.sh m7
+```
+
+FDD起動用のIPLとD88は、隣に置いた LSX-Dodgers 側で `python maked88mz.py mz700` を実行して生成します。既定ではこのリポジトリの `hddm7.asm` を、同時に生成したDOSのBPB変換先に合わせてアセンブルし、`disk/ldmz700hdd.d88` に収録します。既存バイナリを使う場合は、適合するドライバを `--driver` で指定します。
+
+### DOSを別のソースから再ビルドする場合
+
+同じ1.64でも、ブランチやアセンブル条件が異なると内部アドレスが変わります。ドライバは機種・バージョンと起動時のジャンプ命令を照合するため、実際に起動するDOSと同じビルドの `M7.SYM` と `M7.LST` を使ってください。
+
+| 定義 | `M7.SYM` のラベル | 1.64公開版 |
+| --- | --- | --- |
+| `TARGET_BDOS_ENTRY` | `BDOS` | `CF06h` |
+| `TARGET_BDOS_BANK_ENTRY` | `IO_BDOS` | `CF09h` |
+| `TARGET_BDOS_IMPL` | `BDOS0` | `D449h` |
+| `TARGET_BPB2DPB` | `_BPB2DPB` | `F0F1h` |
+| `TARGET_BPB2DPB_IMPL` | `BPB2DPB` | `E691h` |
+
+1. `M7.SYM` で表のアドレスを確認し、`M7.LST` で `BDOS` → `IO_BDOS` → `BDOS0` と `_BPB2DPB` → `BPB2DPB` のジャンプ先を確認します。
+2. ビルドに合わせて `include/ldhdd_target_mz700.inc` を調整し、`build_ailz80.bat m7` で再生成します。ウォームブートのジャンプ先や命令列が異なる場合は `TARGET_WBOOT_*` も照合してください。別バージョンへ移植する場合は、互換性を確認したうえで BDOS 機能 `6Fh` が `DE` に返すバージョン値に `TARGET_DOS_VERSION` を合わせます。
+3. 起動用D88を作る場合は、再生成した `hddm7.com` を収録してイメージを作り直します。
+
+LSX-Dodgers の `MZ2000` マージコミット `a0e00b8` から既定条件で MZ-700/1500 版を生成した場合、`BDOS0` は `D449h`、`BPB2DPB` は `E6A1h` です。ドライバだけを生成する場合は、定義ファイルを編集する代わりに、PowerShellでBPB変換先を上書きできます。
+
+```powershell
+AILZ80ASM.exe -f -sym -lst -bin hddm7.com -i hddm7.asm -dl 'M7_BPB2DPB_IMPL=$E6A1'
+```
+
+MZ-700/1500での起動とSASI I/Fの動作は未確認です。
+
+---
+
+# オリジナル版の説明（main）
 
 # 使い方
 ```
@@ -84,6 +131,33 @@ X1用のSASIドライバは [すーぱーたーぼ @SuperturboZ](https://twitter
 また、LSX-Dodgersの開発者である [Gaku](https://twitter.com/tablacus) さんにより、FAT16対応をはじめ、LSX-Dodgersの怒涛のバージョンアップがなされ、それに伴いLD-hddもあわせて更新いただいております。素晴らしいOSをありがとうございます。
 
 # History
+
+## Target include layout
+
+The common driver source must not contain machine-specific DOS addresses or
+SASI I/O addresses. Those values, including DOS implementation entry points
+used by compatibility checks, are exported by a target include under
+`include/`, and the common source uses the `TARGET_*` and `SASI_*` names.
+
+`include/ldhdd_target_mz2000.inc` is the verified MZ-2000/MZ-1E30 profile.
+`include/ldhdd_target_mz700.inc` is the MZ-700/1500 profile using the same
+MZ-1E30 SASI hardware. `hddm7.asm` is a thin target wrapper over the common
+MZ driver source.
+Use `include/ldhdd_target_template.inc` when adding another machine. Resolve
+all DOS addresses from that machine's map/symbol information before building;
+do not copy MZ-2000 values. The MZ-1E30 polling path currently uses the
+`M2K_BUILD` compatibility flag; a future target can replace it with a
+capability exported by its target include.
+
+Build the target drivers with:
+
+```
+build_ailz80.bat m2k
+build_ailz80.bat m7
+sh build_ailz80.sh m2k
+sh build_ailz80.sh m7
+```
+
 * Version 0.14 (2024/4/17)
   * MBR参照対応
 * Version 0.13 (2023/11/27)

@@ -1,0 +1,1553 @@
+﻿                                ;*** AILZ80ASM *** Z-80 Assembler, version 1.0.31.0, LST:Full:4
+                                ; MZ-700/1500 LSX-Dodgers / MZ-1E30-compatible SASI HDD loader.
+                                ; The implementation is shared with hddm2k.asm; only the target include differs.
+       0001                     TARGET_MZ700 EQU 1
+                                include "hddm2k.asm"
+                                ; LSX-Dodgers MZ-2000 / MZ-1E30-compatible SASI HDD loader.
+                                ; Reuses the X1 driver's SASI ID/LUN and READ/WRITE(6) packet builder.
+                                #if exists TARGET_MZ700
+                                        include "include/ldhdd_target_mz700.inc"
+                                ; LD-hdd target exports for LSX-Dodgers 1.64 MZ-700/1500 (676336b).
+                                ; The MZ-1E30 SASI interface is the same as the MZ-2000 profile.
+                                
+       0001                     TARGET_MZ1E30          EQU 1
+                                
+       0001                     TARGET_DOS_MACHINE     EQU 1
+       0164                     TARGET_DOS_VERSION     EQU 0164h
+       CF06                     TARGET_BDOS_ENTRY      EQU 0CF06h
+       CF09                     TARGET_BDOS_BANK_ENTRY EQU 0CF09h
+       00E1                     TARGET_BDOS_BANK_PORT  EQU 0E1h
+       D449                     TARGET_BDOS_IMPL       EQU 0D449h
+       F003                     TARGET_WBOOT_ENTRY     EQU 0F003h
+       CFFE                     TARGET_WBOOT_IMPL      EQU 0CFFEh
+       D006                     TARGET_WBOOT_SP        EQU 0D006h
+       0000                     TARGET_WBOOT_PATCH     EQU 0
+       00ED                     TARGET_WBOOT_CHECK0    EQU 0EDh
+       007B                     TARGET_WBOOT_CHECK1    EQU 07Bh
+       0006                     TARGET_WBOOT_CHECK2    EQU 006h
+       0000                     TARGET_WBOOT_CHECK3    EQU 000h
+       00FB                     TARGET_WBOOT_CHECK4    EQU 0FBh
+       002A                     TARGET_WBOOT_CHECK5    EQU 02Ah
+       F0DF                     TARGET_FFLUSH          EQU 0F0DFh
+       F200                     TARGET_DPB             EQU 0F200h
+                                ; Reserve the top of the MZ-700 TPA immediately below BDOS (CF06h).
+       CC00                     TARGET_LDSYS           EQU 0CC00h
+       0800                     TARGET_PROGSZ          EQU 0800h
+       F089                     TARGET_CURRENT_DPB     EQU 0F089h
+       F0F1                     TARGET_BPB2DPB         EQU 0F0F1h
+                                #if exists M7_BPB2DPB_IMPL
+                                TARGET_BPB2DPB_IMPL    EQU M7_BPB2DPB_IMPL
+                                #else
+       E691                     TARGET_BPB2DPB_IMPL    EQU 0E691h
+                                #endif
+       0020                     TARGET_SASI_LIMIT_HI   EQU 020h
+                                
+                                ; MZ-1E30 SASI I/O, shared with the MZ-2000 profile.
+       00A4                     SASI_PORT_DATA         EQU 0A4h
+       00A5                     SASI_PORT_STATUS       EQU 0A5h
+       00A5                     SASI_PORT_CTRL         EQU SASI_PORT_STATUS
+       0020                     SASI_BSY               EQU 020h
+       0080                     SASI_REQ               EQU 080h
+       0040                     SASI_ACK               EQU 040h
+       0028                     SASI_PH_CMD            EQU 028h
+       0024                     SASI_PH_DATA_IN        EQU 024h
+       0020                     SASI_PH_DATA_OUT       EQU 020h
+       002C                     SASI_PH_STATUS         EQU 02Ch
+       003C                     SASI_PH_MSG            EQU 03Ch
+       00FC                     SASI_PHASE_MASK        EQU 0FCh
+[EOF:ldhdd_target_mz700.inc:UTF_8]
+                                #else
+                                        include "include/ldhdd_target_mz2000.inc"
+                                #endif
+                                
+                                ; Compatibility flag for the legacy MZ-1E30 polling implementation.
+       0001                     M2K_BUILD       EQU 1
+       0010                     CONFIG_SIZE     EQU 16
+                                ; READ(6)/WRITE(6) have a 21-bit LBA in 256-byte physical blocks.
+       0005                     BDOS            EQU 5
+                                
+000000 0100                             ORG 0100h
+       0100                     start:
+000000 0100 3A0500          13          ld a,(BDOS)
+000003 0103 FEC3             7          cp 0C3h
+000005 0105 C0              11          ret nz
+000006 0106 3A0000          13          ld a,(0)
+000009 0109 FEC3             7          cp 0C3h
+00000B 010B C0              11          ret nz
+00000C 010C 312713          10          ld sp,installer_stack_end
+00000F 010F 2A0600          16          ld hl,(BDOS+1)
+000012 0112 1100CC          10          ld de,TARGET_LDSYS
+000015 0115 B7               4          or a
+000016 0116 ED52            15          sbc hl,de
+000018 0118 2015            12          jr nz,check_dos
+00001A 011A 2103CC          10          ld hl,installed_id
+00001D 011D 11BD06          10          ld de,signature
+000020 0120 0607             7          ld b,signature_end-signature
+000022 0122 CD7B06          17          call bytes_equal
+000025 0125 C28F06          10          jp nz,unsupported
+                                #if TARGET_WBOOT_PATCH > 0
+                                        ld hl,(TARGET_WBOOT_SP+1)
+                                        ld de,TARGET_LDSYS
+                                        or a
+                                        sbc hl,de
+                                        jp nz,unsupported
+                                #endif
+000028 0128 3E01             7          ld a,1
+00002A 012A 321C07          13          ld (already_installed),a
+00002D 012D 1872            12          jr parse_arguments
+                                
+       012F                     check_dos:
+00002F 012F 2A0100          16          ld hl,(0001h)
+000032 0132 1103F0          10          ld de,TARGET_WBOOT_ENTRY
+000035 0135 B7               4          or a
+000036 0136 ED52            15          sbc hl,de
+000038 0138 C28F06          10          jp nz,unsupported
+00003B 013B 2A0600          16          ld hl,(BDOS+1)
+00003E 013E 1106CF          10          ld de,TARGET_BDOS_ENTRY
+000041 0141 B7               4          or a
+000042 0142 ED52            15          sbc hl,de
+000044 0144 C28F06          10          jp nz,unsupported
+000047 0147 2106CF          10          ld hl,TARGET_BDOS_ENTRY
+00004A 014A 11A906          10          ld de,dos_bdos_entry
+00004D 014D 0603             7          ld b,3
+00004F 014F CD7B06          17          call bytes_equal
+000052 0152 C28F06          10          jp nz,unsupported
+                                #if exists TARGET_BDOS_BANK_ENTRY
+000055 0155 2109CF          10          ld hl,TARGET_BDOS_BANK_ENTRY
+000058 0158 11AC06          10          ld de,dos_bdos_bank_entry
+00005B 015B 0605             7          ld b,5
+00005D 015D CD7B06          17          call bytes_equal
+000060 0160 C28F06          10          jp nz,unsupported
+                                #endif
+000063 0163 2103F0          10          ld hl,TARGET_WBOOT_ENTRY
+000066 0166 11B106          10          ld de,dos_wboot_entry
+000069 0169 0603             7          ld b,3
+00006B 016B CD7B06          17          call bytes_equal
+00006E 016E C28F06          10          jp nz,unsupported
+000071 0171 2106D0          10          ld hl,TARGET_WBOOT_SP
+000074 0174 11B406          10          ld de,dos_wboot_start
+000077 0177 0606             7          ld b,6
+000079 0179 CD7B06          17          call bytes_equal
+00007C 017C C28F06          10          jp nz,unsupported
+00007F 017F 21F1F0          10          ld hl,TARGET_BPB2DPB
+000082 0182 11BA06          10          ld de,dos_bpb_entry
+000085 0185 0603             7          ld b,3
+000087 0187 CD7B06          17          call bytes_equal
+00008A 018A C28F06          10          jp nz,unsupported
+00008D 018D 0E6F             7          ld c,06Fh
+00008F 018F CD0500          17          call BDOS
+000092 0192 7D               4          ld a,l
+000093 0193 FE01             7          cp TARGET_DOS_MACHINE
+000095 0195 C28F06          10          jp nz,unsupported
+000098 0198 216401          10          ld hl,TARGET_DOS_VERSION
+00009B 019B B7               4          or a
+00009C 019C ED52            15          sbc hl,de
+00009E 019E C28F06          10          jp nz,unsupported
+                                
+       01A1                     parse_arguments:
+                                        ; Use the COM tail, bounded by its length byte, not the default FCBs.
+0000A1 01A1 218000          10          ld hl,0080h
+0000A4 01A4 7E               7          ld a,(hl)
+0000A5 01A5 FE80             7          cp 128
+0000A7 01A7 D28A06          10          jp nc,usage
+0000AA 01AA 23               6          inc hl
+0000AB 01AB 4F               4          ld c,a
+0000AC 01AC 0600             7          ld b,0
+0000AE 01AE 09              11          add hl,bc
+0000AF 01AF 3600            10          ld (hl),0
+0000B1 01B1 218100          10          ld hl,0081h
+0000B4 01B4 CD8306          17          call skip_spaces
+0000B7 01B7 B7               4          or a
+0000B8 01B8 CA6702          10          jp z,check_slot
+0000BB 01BB D630             7          sub '0'
+0000BD 01BD FE04             7          cp 4
+0000BF 01BF D28A06          10          jp nc,usage
+0000C2 01C2 321707          13          ld (unit),a
+0000C5 01C5 23               6          inc hl
+0000C6 01C6 7E               7          ld a,(hl)
+0000C7 01C7 B7               4          or a
+0000C8 01C8 CA6702          10          jp z,check_slot
+0000CB 01CB FE20             7          cp ' '
+0000CD 01CD C28A06          10          jp nz,usage
+0000D0 01D0 CD8306          17          call skip_spaces
+0000D3 01D3 FE30             7          cp '0'
+0000D5 01D5 383A            12          jr c,parse_drive
+0000D7 01D7 FE3A             7          cp '9'+1
+0000D9 01D9 3036            12          jr nc,parse_drive
+                                
+0000DB 01DB 0600             7          ld b,0
+       01DD                     offset_digit:
+0000DD 01DD D630             7          sub '0'
+0000DF 01DF 4F               4          ld c,a
+0000E0 01E0 78               4          ld a,b
+0000E1 01E1 87               4          add a,a
+0000E2 01E2 DA8A06          10          jp c,usage
+0000E5 01E5 87               4          add a,a
+0000E6 01E6 DA8A06          10          jp c,usage
+0000E9 01E9 80               4          add a,b
+0000EA 01EA DA8A06          10          jp c,usage
+0000ED 01ED 87               4          add a,a
+0000EE 01EE DA8A06          10          jp c,usage
+0000F1 01F1 81               4          add a,c
+0000F2 01F2 DA8A06          10          jp c,usage
+0000F5 01F5 47               4          ld b,a
+0000F6 01F6 23               6          inc hl
+0000F7 01F7 7E               7          ld a,(hl)
+0000F8 01F8 FE30             7          cp '0'
+0000FA 01FA 3804            12          jr c,offset_done
+0000FC 01FC FE3A             7          cp '9'+1
+0000FE 01FE 38DD            12          jr c,offset_digit
+       0200                     offset_done:
+000100 0200 78               4          ld a,b
+000101 0201 321907          13          ld (offset_index),a
+000104 0204 7E               7          ld a,(hl)
+000105 0205 B7               4          or a
+000106 0206 CA6702          10          jp z,check_slot
+000109 0209 FE20             7          cp ' '
+00010B 020B C28A06          10          jp nz,usage
+00010E 020E CD8306          17          call skip_spaces
+                                
+       0211                     parse_drive:
+000111 0211 B7               4          or a
+000112 0212 CA6702          10          jp z,check_slot
+000115 0215 FE2F             7          cp '/'
+000117 0217 2822            12          jr z,parse_write
+000119 0219 E6DF             7          and 0DFh
+00011B 021B D641             7          sub 'A'
+00011D 021D FE08             7          cp 8
+00011F 021F D28A06          10          jp nc,usage
+000122 0222 321807          13          ld (drive),a
+000125 0225 23               6          inc hl
+000126 0226 7E               7          ld a,(hl)
+000127 0227 FE3A             7          cp ':'
+000129 0229 2002            12          jr nz,after_drive
+00012B 022B 23               6          inc hl
+00012C 022C 7E               7          ld a,(hl)
+       022D                     after_drive:
+00012D 022D B7               4          or a
+00012E 022E 2837            12          jr z,check_slot
+000130 0230 FE20             7          cp ' '
+000132 0232 C28A06          10          jp nz,usage
+000135 0235 CD8306          17          call skip_spaces
+000138 0238 B7               4          or a
+000139 0239 282C            12          jr z,check_slot
+       023B                     parse_write:
+00013B 023B FE2F             7          cp '/'
+00013D 023D C28A06          10          jp nz,usage
+000140 0240 23               6          inc hl
+000141 0241 7E               7          ld a,(hl)
+000142 0242 E6DF             7          and 0DFh
+000144 0244 FE52             7          cp 'R'
+000146 0246 2813            12          jr z,parse_read_only
+000148 0248 FE57             7          cp 'W'
+00014A 024A C28A06          10          jp nz,usage
+00014D 024D 23               6          inc hl
+00014E 024E CD8306          17          call skip_spaces
+000151 0251 B7               4          or a
+000152 0252 C28A06          10          jp nz,usage
+000155 0255 3C               4          inc a
+000156 0256 321D07          13          ld (write_enabled),a
+000159 0259 180C            12          jr check_slot
+                                
+       025B                     parse_read_only:
+00015B 025B 23               6          inc hl
+00015C 025C CD8306          17          call skip_spaces
+00015F 025F B7               4          or a
+000160 0260 C28A06          10          jp nz,usage
+000163 0263 AF               4          xor a
+000164 0264 321D07          13          ld (write_enabled),a
+                                
+       0267                     check_slot:
+000167 0267 3A1807          13          ld a,(drive)
+00016A 026A 5F               4          ld e,a
+                                        ; GETDPB returns IX for an empty slot too, with carry set.
+00016B 026B 0E1F             7          ld c,01Fh
+00016D 026D CD0500          17          call BDOS
+000170 0270 DDE5            15          push ix
+000172 0272 E1              10          pop hl
+000173 0273 3A1807          13          ld a,(drive)
+000176 0276 87               4          add a,a
+000177 0277 87               4          add a,a
+000178 0278 87               4          add a,a
+000179 0279 87               4          add a,a
+00017A 027A 87               4          add a,a
+00017B 027B 5F               4          ld e,a
+00017C 027C 16F2             7          ld d,high TARGET_DPB
+00017E 027E B7               4          or a
+00017F 027F ED52            15          sbc hl,de
+000181 0281 C28F06          10          jp nz,unsupported
+000184 0284 ED531E07        20          ld (slot),de
+000188 0288 3A1C07          13          ld a,(already_installed)
+00018B 028B B7               4          or a
+00018C 028C 280E            12          jr z,require_empty
+00018E 028E DD6E02          19          ld l,(ix+2)
+000191 0291 DD6603          19          ld h,(ix+3)
+000194 0294 111BCC          10          ld de,hdd_read
+000197 0297 B7               4          or a
+000198 0298 ED52            15          sbc hl,de
+00019A 029A 280D            12          jr z,slot_ready
+       029C                     require_empty:
+00019C 029C 2A1E07          16          ld hl,(slot)
+00019F 029F 0620             7          ld b,32
+       02A1                     check_empty:
+0001A1 02A1 7E               7          ld a,(hl)
+0001A2 02A2 B7               4          or a
+0001A3 02A3 C29406          10          jp nz,slot_used
+0001A6 02A6 23               6          inc hl
+0001A7 02A7 10F8            13          djnz check_empty
+       02A9                     slot_ready:
+0001A9 02A9 0E5F             7          ld c,05Fh
+0001AB 02AB CD0500          17          call BDOS
+0001AE 02AE 3A1C07          13          ld a,(already_installed)
+0001B1 02B1 B7               4          or a
+0001B2 02B2 200B            12          jr nz,probe_disk
+                                
+                                        ; Copy once. Existing drive callbacks reload their saved configuration.
+0001B4 02B4 210009          10          ld hl,0100h+TARGET_PROGSZ
+0001B7 02B7 1100CC          10          ld de,TARGET_LDSYS
+0001BA 02BA 012702          10          ld bc,mount_configs-TARGET_LDSYS
+0001BD 02BD EDB0                        ldir
+       02BF                     probe_disk:
+0001BF 02BF 3A1707          13          ld a,(unit)
+0001C2 02C2 CDEECD          17          call sasi_set_drive
+0001C5 02C5 CD4204          17          call read_offset_header
+0001C8 02C8 DA9906          10          jp c,io_error
+0001CB 02CB CD7704          17          call parse_bpb
+0001CE 02CE D29B03          10          jp nc,have_volume
+0001D1 02D1 3A1907          13          ld a,(offset_index)
+0001D4 02D4 B7               4          or a
+0001D5 02D5 C25303          10          jp nz,try_legacy
+                                
+                                        ; Disk images with an MBR use 512-byte units in the partition table.
+0001D8 02D8 21250D          10          ld hl,sector+510
+0001DB 02DB 11C406          10          ld de,signature_boot
+0001DE 02DE 0602             7          ld b,2
+0001E0 02E0 CD7B06          17          call bytes_equal
+0001E3 02E3 2048            12          jr nz,try_wrapped
+0001E5 02E5 3AE90C          13          ld a,(sector+01C2h)
+0001E8 02E8 B7               4          or a
+0001E9 02E9 2842            12          jr z,try_wrapped
+0001EB 02EB FEEE             7          cp 0EEh                     ; protective GPT
+0001ED 02ED 283E            12          jr z,try_wrapped
+0001EF 02EF 3AF00C          13          ld a,(sector+01C9h)
+0001F2 02F2 B7               4          or a
+0001F3 02F3 2038            12          jr nz,try_wrapped
+0001F5 02F5 3AEF0C          13          ld a,(sector+01C8h)
+0001F8 02F8 FE10             7          cp TARGET_SASI_LIMIT_HI/2
+0001FA 02FA 3031            12          jr nc,try_wrapped
+0001FC 02FC 2AED0C          16          ld hl,(sector+01C6h)
+0001FF 02FF 29              11          add hl,hl
+000200 0300 17               4          rla
+000201 0301 22D006          16          ld (candidate_start),hl
+000204 0304 32D206          13          ld (candidate_start+2),a
+000207 0307 B4               4          or h
+000208 0308 B5               4          or l
+000209 0309 2822            12          jr z,try_wrapped
+00020B 030B 3AF40C          13          ld a,(sector+01CDh)
+00020E 030E B7               4          or a
+00020F 030F 201C            12          jr nz,try_wrapped
+000211 0311 3AF30C          13          ld a,(sector+01CCh)
+000214 0314 FE11             7          cp TARGET_SASI_LIMIT_HI/2+1
+000216 0316 3015            12          jr nc,try_wrapped
+000218 0318 2AF10C          16          ld hl,(sector+01CAh)
+00021B 031B 29              11          add hl,hl
+00021C 031C 17               4          rla
+00021D 031D 32D506          13          ld (partition_size+2),a
+000220 0320 22D306          16          ld (partition_size),hl
+000223 0323 B4               4          or h
+000224 0324 B5               4          or l
+000225 0325 2806            12          jr z,try_wrapped
+000227 0327 CD6B04          17          call probe_volume
+00022A 032A D29B03          10          jp nc,have_volume
+                                
+       032D                     try_wrapped:
+                                        ; X1 probes these additional 512-byte-aligned header offsets.
+00022D 032D AF               4          xor a
+00022E 032E 32D206          13          ld (candidate_start+2),a
+000231 0331 32D506          13          ld (partition_size+2),a
+000234 0334 210000          10          ld hl,0
+000237 0337 22D306          16          ld (partition_size),hl
+00023A 033A 21C606          10          ld hl,wrapped_offsets
+       033D                     try_next_offset:
+00023D 033D 5E               7          ld e,(hl)
+00023E 033E 23               6          inc hl
+00023F 033F 56               7          ld d,(hl)
+000240 0340 23               6          inc hl
+000241 0341 7A               4          ld a,d
+000242 0342 B3               4          or e
+000243 0343 CA5303          10          jp z,try_legacy
+000246 0346 ED53D006        20          ld (candidate_start),de
+00024A 034A E5              11          push hl
+00024B 034B CD6B04          17          call probe_volume
+00024E 034E E1              10          pop hl
+00024F 034F 38EC            12          jr c,try_next_offset
+000251 0351 1848            12          jr have_volume
+                                
+       0353                     try_legacy:
+                                        ; Accept the original X1 layout after checking its FAT and extent.
+000253 0353 CD4204          17          call read_offset_header
+000256 0356 DA9906          10          jp c,io_error
+000259 0359 3A270B          13          ld a,(sector)
+00025C 035C FEEB             7          cp 0EBh
+00025E 035E CA9E06          10          jp z,bad_bpb
+000261 0361 FEE9             7          cp 0E9h
+000263 0363 CA9E06          10          jp z,bad_bpb
+000266 0366 21F706          10          ld hl,legacy_dpb
+000269 0369 11D706          10          ld de,dpb
+00026C 036C 012000          10          ld bc,32
+00026F 036F EDB0                        ldir
+000271 0371 210010          10          ld hl,4096
+000274 0374 220ECC          16          ld (volume_size),hl
+000277 0377 AF               4          xor a
+000278 0378 3210CC          13          ld (volume_size+2),a
+00027B 037B 210200          10          ld hl,2
+00027E 037E 2211CC          16          ld (fat_primary),hl
+000281 0381 3E02             7          ld a,2
+000283 0383 3216CC          13          ld (sector_blocks),a
+000286 0386 210800          10          ld hl,8
+000289 0389 2213CC          16          ld (fat_length),hl
+00028C 038C 3E01             7          ld a,1
+00028E 038E 3215CC          13          ld (fat_copies),a
+000291 0391 3EF8             7          ld a,0F8h
+000293 0393 32D606          13          ld (expected_media),a
+000296 0396 3E01             7          ld a,1
+000298 0398 321A07          13          ld (legacy_active),a
+                                
+       039B                     have_volume:
+00029B 039B 2AD006          16          ld hl,(candidate_start)
+00029E 039E 220BCC          16          ld (volume_base),hl
+0002A1 03A1 3AD206          13          ld a,(candidate_start+2)
+0002A4 03A4 320DCC          13          ld (volume_base+2),a
+0002A7 03A7 ED5B11CC        20          ld de,(fat_primary)
+0002AB 03AB CD5F06          17          call check_fat
+0002AE 03AE DA9906          10          jp c,io_error
+0002B1 03B1 C29E06          10          jp nz,bad_bpb
+0002B4 03B4 3A15CC          13          ld a,(fat_copies)
+0002B7 03B7 FE02             7          cp 2
+0002B9 03B9 2012            12          jr nz,checked_fats
+0002BB 03BB 2A13CC          16          ld hl,(fat_length)
+0002BE 03BE ED5B11CC        20          ld de,(fat_primary)
+0002C2 03C2 19              11          add hl,de
+0002C3 03C3 EB               4          ex de,hl
+0002C4 03C4 CD5F06          17          call check_fat
+0002C7 03C7 DA9906          10          jp c,io_error
+0002CA 03CA C29E06          10          jp nz,bad_bpb
+       03CD                     checked_fats:
+0002CD 03CD 3A1A07          13          ld a,(legacy_active)
+0002D0 03D0 B7               4          or a
+0002D1 03D1 2811            12          jr z,publish_volume
+0002D3 03D3 010000          10          ld bc,0
+0002D6 03D6 11FF0F          10          ld de,4095
+0002D9 03D9 21270B          10          ld hl,sector
+0002DC 03DC 3E08             7          ld a,08h
+0002DE 03DE CDD5CC          17          call m2k_rw_sector
+0002E1 03E1 DA9906          10          jp c,io_error
+       03E4                     publish_volume:
+0002E4 03E4 3A1D07          13          ld a,(write_enabled)
+0002E7 03E7 320ACC          13          ld (resident_write_enabled),a
+0002EA 03EA 3A1707          13          ld a,(unit)
+0002ED 03ED 32EA06          13          ld (dpb_unit),a
+0002F0 03F0 C630             7          add a,'0'
+0002F2 03F2 32F606          13          ld (dpb_name+3),a
+0002F5 03F5 3A1807          13          ld a,(drive)
+0002F8 03F8 87               4          add a,a
+0002F9 03F9 87               4          add a,a
+0002FA 03FA 87               4          add a,a
+0002FB 03FB 87               4          add a,a
+0002FC 03FC 5F               4          ld e,a
+0002FD 03FD 1600             7          ld d,0
+0002FF 03FF 2127CE          10          ld hl,mount_configs
+000302 0402 19              11          add hl,de
+000303 0403 22ED06          16          ld (dpb_config),hl
+                                
+                                        ; Publish the DPB and both pointers together with interrupts masked.
+000306 0406 ED57             9          ld a,i
+000308 0408 F5              11          push af
+000309 0409 F3               4          di
+00030A 040A 2100CC          10          ld hl,TARGET_LDSYS
+                                #if TARGET_WBOOT_PATCH > 0
+                                        ld (TARGET_WBOOT_SP+1),hl      ; LD SP,nn at the verified warm-boot entry
+                                #endif
+00030D 040D 220600          16          ld (BDOS+1),hl              ; CALL 5 chain and new TPA limit
+000310 0410 3EFF             7          ld a,0FFh
+000312 0412 3289F0          13          ld (TARGET_CURRENT_DPB),a      ; reload the DOS DPB cache on the next request
+000315 0415 210ACC          10          ld hl,resident_write_enabled
+000318 0418 ED5BED06        20          ld de,(dpb_config)
+00031C 041C 010D00          10          ld bc,config_end-resident_write_enabled
+00031F 041F EDB0                        ldir
+000321 0421 21D706          10          ld hl,dpb
+000324 0424 ED5B1E07        20          ld de,(slot)
+000328 0428 012000          10          ld bc,32
+00032B 042B EDB0                        ldir
+00032D 042D F1              10          pop af
+00032E 042E E23204          10          jp po,install_done
+000331 0431 FB               4          ei
+       0432                     install_done:
+000332 0432 11E107          10          ld de,msg_ok
+000335 0435 3A1D07          13          ld a,(write_enabled)
+000338 0438 B7               4          or a
+000339 0439 CAA106          10          jp z,finish
+00033C 043C 110308          10          ld de,msg_write
+00033F 043F C3A106          10          jp finish
+                                
+       0442                     read_offset_header:
+                                        ; Each 2 MiB offset is 8192 physical blocks.
+000342 0442 3A1907          13          ld a,(offset_index)
+000345 0445 47               4          ld b,a
+000346 0446 E607             7          and 7
+000348 0448 0F               4          rrca
+000349 0449 0F               4          rrca
+00034A 044A 0F               4          rrca
+00034B 044B 57               4          ld d,a
+00034C 044C 1E00             7          ld e,0
+00034E 044E ED53D006        20          ld (candidate_start),de
+000352 0452 78               4          ld a,b
+000353 0453 CB3F             8          srl a
+000355 0455 CB3F             8          srl a
+000357 0457 CB3F             8          srl a
+000359 0459 32D206          13          ld (candidate_start+2),a
+00035C 045C 4F               4          ld c,a
+00035D 045D C36004          10          jp read_header
+                                
+                                ; CDE = absolute 256-byte block. Read two blocks for BPBs/MBRs.
+       0460                     read_header:
+000360 0460 21270B          10          ld hl,sector
+000363 0463 41               4          ld b,c
+000364 0464 0E02             7          ld c,2
+000366 0466 3E08             7          ld a,08h
+000368 0468 C3F3CC          10          jp m2k_rw_absolute
+                                
+       046B                     probe_volume:
+00036B 046B 3AD206          13          ld a,(candidate_start+2)
+00036E 046E 4F               4          ld c,a
+00036F 046F ED5BD006        20          ld de,(candidate_start)
+000373 0473 CD6004          17          call read_header
+000376 0476 D8              11          ret c
+                                        ; Fall through. A bad BPB carries no changes to the DOS DPB.
+                                
+       0477                     parse_bpb:
+000377 0477 3A270B          13          ld a,(sector)
+00037A 047A FEE9             7          cp 0E9h
+00037C 047C 2811            12          jr z,check_bps
+00037E 047E FEEB             7          cp 0EBh
+000380 0480 2805            12          jr z,check_short_jump
+000382 0482 FE60             7          cp 060h                      ; X68000 image
+000384 0484 C21406          10          jp nz,invalid_bpb
+       0487                     check_short_jump:
+000387 0487 3A290B          13          ld a,(sector+2)
+00038A 048A FE90             7          cp 090h
+00038C 048C C21406          10          jp nz,invalid_bpb
+       048F                     check_bps:
+00038F 048F 2A320B          16          ld hl,(sector+11)
+000392 0492 7D               4          ld a,l
+000393 0493 B7               4          or a
+000394 0494 C21406          10          jp nz,invalid_bpb
+000397 0497 7C               4          ld a,h
+000398 0498 FE08             7          cp 8
+00039A 049A 2008            12          jr nz,native_sector_size
+                                        ; As in X1, represent a 2048-byte BPB using 1024-byte DOS sectors.
+00039C 049C CD1606          17          call normalize_2048
+00039F 049F DA1406          10          jp c,invalid_bpb
+0003A2 04A2 3E04             7          ld a,4
+       04A4                     native_sector_size:
+0003A4 04A4 0600             7          ld b,0
+0003A6 04A6 FE01             7          cp 1
+0003A8 04A8 280B            12          jr z,save_sector_size
+0003AA 04AA 04               4          inc b
+0003AB 04AB FE02             7          cp 2
+0003AD 04AD 2806            12          jr z,save_sector_size
+0003AF 04AF 04               4          inc b
+0003B0 04B0 FE04             7          cp 4
+0003B2 04B2 C21406          10          jp nz,invalid_bpb
+       04B5                     save_sector_size:
+0003B5 04B5 3216CC          13          ld (sector_blocks),a
+0003B8 04B8 78               4          ld a,b
+0003B9 04B9 321B07          13          ld (sector_shift),a
+0003BC 04BC 3A340B          13          ld a,(sector+13)
+0003BF 04BF B7               4          or a
+0003C0 04C0 CA1406          10          jp z,invalid_bpb
+0003C3 04C3 FE81             7          cp 129
+0003C5 04C5 D21406          10          jp nc,invalid_bpb
+0003C8 04C8 47               4          ld b,a
+0003C9 04C9 3D               4          dec a
+0003CA 04CA A0               4          and b
+0003CB 04CB C21406          10          jp nz,invalid_bpb
+0003CE 04CE 2A350B          16          ld hl,(sector+14)
+0003D1 04D1 7C               4          ld a,h
+0003D2 04D2 B7               4          or a
+0003D3 04D3 C21406          10          jp nz,invalid_bpb
+0003D6 04D6 B5               4          or l
+0003D7 04D7 CA1406          10          jp z,invalid_bpb
+0003DA 04DA 2211CC          16          ld (fat_primary),hl
+0003DD 04DD 3A370B          13          ld a,(sector+16)
+0003E0 04E0 3D               4          dec a
+0003E1 04E1 FE02             7          cp 2
+0003E3 04E3 D21406          10          jp nc,invalid_bpb
+0003E6 04E6 3C               4          inc a
+0003E7 04E7 3215CC          13          ld (fat_copies),a
+0003EA 04EA 2A3D0B          16          ld hl,(sector+22)
+0003ED 04ED 110100          10          ld de,1
+0003F0 04F0 B7               4          or a
+0003F1 04F1 ED52            15          sbc hl,de
+0003F3 04F3 DA1406          10          jp c,invalid_bpb
+0003F6 04F6 7C               4          ld a,h
+0003F7 04F7 B7               4          or a
+0003F8 04F8 C21406          10          jp nz,invalid_bpb
+0003FB 04FB 23               6          inc hl
+0003FC 04FC 2213CC          16          ld (fat_length),hl
+0003FF 04FF 3A3C0B          13          ld a,(sector+21)
+000402 0502 FEF0             7          cp 0F0h
+000404 0504 DA1406          10          jp c,invalid_bpb
+000407 0507 32D606          13          ld (expected_media),a
+00040A 050A 2A380B          16          ld hl,(sector+17)
+00040D 050D 3A1B07          13          ld a,(sector_shift)
+000410 0510 C603             7          add a,3                      ; log2(sector bytes / directory entry bytes)
+000412 0512 47               4          ld b,a
+       0513                     root_shift:
+000413 0513 CB3C             8          srl h
+000415 0515 CB1D             8          rr l
+000417 0517 DA1406          10          jp c,invalid_bpb
+00041A 051A 10F7            13          djnz root_shift
+00041C 051C 7C               4          ld a,h
+00041D 051D B7               4          or a
+00041E 051E C21406          10          jp nz,invalid_bpb
+000421 0521 B5               4          or l
+000422 0522 CA1406          10          jp z,invalid_bpb
+                                        ; DE = first data sector (reserved + FATs + root).
+000425 0525 ED5B13CC        20          ld de,(fat_length)
+000429 0529 19              11          add hl,de
+00042A 052A 3A15CC          13          ld a,(fat_copies)
+00042D 052D FE02             7          cp 2
+00042F 052F 2001            12          jr nz,one_fat
+000431 0531 19              11          add hl,de
+       0532                     one_fat:
+000432 0532 ED5B11CC        20          ld de,(fat_primary)
+000436 0536 19              11          add hl,de
+000437 0537 EB               4          ex de,hl
+000438 0538 2A3A0B          16          ld hl,(sector+19)
+00043B 053B 7C               4          ld a,h
+00043C 053C B5               4          or l
+00043D 053D 3E00             7          ld a,0
+00043F 053F 200D            12          jr nz,save_total
+000441 0541 3A4A0B          13          ld a,(sector+35)
+000444 0544 B7               4          or a
+000445 0545 C21406          10          jp nz,invalid_bpb
+000448 0548 2A470B          16          ld hl,(sector+32)
+00044B 054B 3A490B          13          ld a,(sector+34)
+       054E                     save_total:
+00044E 054E 220ECC          16          ld (volume_size),hl
+000451 0551 3210CC          13          ld (volume_size+2),a
+                                        ; Compute the cluster count in A:HL and require valid FAT12/16 geometry.
+000454 0554 B7               4          or a
+000455 0555 ED52            15          sbc hl,de
+000457 0557 DE00             7          sbc a,0
+000459 0559 DA1406          10          jp c,invalid_bpb
+00045C 055C 47               4          ld b,a
+00045D 055D 3A340B          13          ld a,(sector+13)
+000460 0560 4F               4          ld c,a
+000461 0561 78               4          ld a,b
+       0562                     divide_clusters:
+000462 0562 CB39             8          srl c
+000464 0564 3808            12          jr c,clusters_done
+000466 0566 CB3F             8          srl a
+000468 0568 CB1C             8          rr h
+00046A 056A CB1D             8          rr l
+00046C 056C 18F4            12          jr divide_clusters
+       056E                     clusters_done:
+00046E 056E B7               4          or a
+00046F 056F C21406          10          jp nz,invalid_bpb
+000472 0572 B4               4          or h
+000473 0573 B5               4          or l
+000474 0574 CA1406          10          jp z,invalid_bpb
+000477 0577 11F5FF          10          ld de,65525
+00047A 057A B7               4          or a
+00047B 057B ED52            15          sbc hl,de
+00047D 057D D21406          10          jp nc,invalid_bpb
+000480 0580 19              11          add hl,de
+000481 0581 7C               4          ld a,h
+000482 0582 FE0F             7          cp 00Fh
+000484 0584 3807            12          jr c,fat12_capacity
+000486 0586 2013            12          jr nz,fat16_capacity
+000488 0588 7D               4          ld a,l
+000489 0589 FEF5             7          cp 0F5h
+00048B 058B 300E            12          jr nc,fat16_capacity
+       058D                     fat12_capacity:
+00048D 058D 23               6          inc hl
+00048E 058E 23               6          inc hl
+00048F 058F 54               4          ld d,h
+000490 0590 5D               4          ld e,l
+000491 0591 13               6          inc de
+000492 0592 CB3A             8          srl d
+000494 0594 CB1B             8          rr e
+000496 0596 19              11          add hl,de                   ; ceil((clusters+2)*3/2) bytes
+000497 0597 3E08             7          ld a,8
+000499 0599 1804            12          jr check_fat_size
+       059B                     fat16_capacity:
+00049B 059B 23               6          inc hl
+00049C 059C 23               6          inc hl                     ; FAT16 entries, 128 per 256-byte block
+00049D 059D 3E07             7          ld a,7
+       059F                     check_fat_size:
+00049F 059F 47               4          ld b,a
+0004A0 05A0 3A1B07          13          ld a,(sector_shift)
+0004A3 05A3 80               4          add a,b
+0004A4 05A4 47               4          ld b,a
+0004A5 05A5 2B               6          dec hl
+       05A6                     fat_size_loop:
+0004A6 05A6 CB3C             8          srl h
+0004A8 05A8 CB1D             8          rr l
+0004AA 05AA 10FA            13          djnz fat_size_loop
+0004AC 05AC 23               6          inc hl
+0004AD 05AD ED5B13CC        20          ld de,(fat_length)
+0004B1 05B1 EB               4          ex de,hl
+0004B2 05B2 B7               4          or a
+0004B3 05B3 ED52            15          sbc hl,de
+0004B5 05B5 DA1406          10          jp c,invalid_bpb
+                                
+       05B8                     validate_bounds:
+0004B8 05B8 2A0ECC          16          ld hl,(volume_size)
+0004BB 05BB 3A10CC          13          ld a,(volume_size+2)
+0004BE 05BE 47               4          ld b,a
+0004BF 05BF 3A1B07          13          ld a,(sector_shift)
+0004C2 05C2 4F               4          ld c,a
+0004C3 05C3 B7               4          or a
+0004C4 05C4 2809            12          jr z,physical_size
+       05C6                     physical_size_loop:
+0004C6 05C6 29              11          add hl,hl
+0004C7 05C7 CB10             8          rl b
+0004C9 05C9 DA1406          10          jp c,invalid_bpb
+0004CC 05CC 0D               4          dec c
+0004CD 05CD 20F7            12          jr nz,physical_size_loop
+       05CF                     physical_size:
+0004CF 05CF 78               4          ld a,b
+0004D0 05D0 FE21             7          cp TARGET_SASI_LIMIT_HI+1
+0004D2 05D2 D21406          10          jp nc,invalid_bpb
+0004D5 05D5 C5              11          push bc
+0004D6 05D6 E5              11          push hl
+0004D7 05D7 ED5BD306        20          ld de,(partition_size)
+0004DB 05DB 3AD506          13          ld a,(partition_size+2)
+0004DE 05DE B2               4          or d
+0004DF 05DF B3               4          or e
+0004E0 05E0 280A            12          jr z,check_sasi_limit
+0004E2 05E2 EB               4          ex de,hl
+0004E3 05E3 B7               4          or a
+0004E4 05E4 ED52            15          sbc hl,de
+0004E6 05E6 3AD506          13          ld a,(partition_size+2)
+0004E9 05E9 98               4          sbc a,b
+0004EA 05EA 3819            12          jr c,bounds_error
+       05EC                     check_sasi_limit:
+0004EC 05EC E1              10          pop hl
+0004ED 05ED C1              10          pop bc
+0004EE 05EE ED5BD006        20          ld de,(candidate_start)
+0004F2 05F2 19              11          add hl,de
+0004F3 05F3 3AD206          13          ld a,(candidate_start+2)
+0004F6 05F6 88               4          adc a,b
+0004F7 05F7 381B            12          jr c,invalid_bpb
+0004F9 05F9 FE20             7          cp TARGET_SASI_LIMIT_HI
+0004FB 05FB 380C            12          jr c,make_dpb
+0004FD 05FD 2015            12          jr nz,invalid_bpb
+0004FF 05FF 7C               4          ld a,h
+000500 0600 B5               4          or l
+000501 0601 2806            12          jr z,make_dpb
+000503 0603 180F            12          jr invalid_bpb
+       0605                     bounds_error:
+000505 0605 E1              10          pop hl
+000506 0606 C1              10          pop bc
+000507 0607 180B            12          jr invalid_bpb
+       0609                     make_dpb:
+000509 0609 FD21270B        14          ld iy,sector
+00050D 060D DD21D706        14          ld ix,dpb
+000511 0611 C3F1F0          10          jp TARGET_BPB2DPB             ; shared LSX FAT12/16 geometry conversion
+       0614                     invalid_bpb:
+000514 0614 37               4          scf
+000515 0615 C9              10          ret
+                                
+       0616                     normalize_2048:
+000516 0616 3A340B          13          ld a,(sector+13)
+000519 0619 B7               4          or a
+00051A 061A 28F8            12          jr z,invalid_bpb
+00051C 061C FE41             7          cp 65
+00051E 061E 30F4            12          jr nc,invalid_bpb
+000520 0620 87               4          add a,a
+000521 0621 32340B          13          ld (sector+13),a
+000524 0624 3E04             7          ld a,4
+000526 0626 32330B          13          ld (sector+12),a
+000529 0629 2A350B          16          ld hl,(sector+14)
+00052C 062C 29              11          add hl,hl
+00052D 062D D8              11          ret c
+00052E 062E 22350B          16          ld (sector+14),hl
+000531 0631 2A3D0B          16          ld hl,(sector+22)
+000534 0634 29              11          add hl,hl
+000535 0635 D8              11          ret c
+000536 0636 223D0B          16          ld (sector+22),hl
+000539 0639 2A3A0B          16          ld hl,(sector+19)
+00053C 063C 7C               4          ld a,h
+00053D 063D B5               4          or l
+00053E 063E 2809            12          jr z,normalize_total32
+000540 0640 110000          10          ld de,0
+000543 0643 ED533A0B        20          ld (sector+19),de
+000547 0647 1807            12          jr double_total
+       0649                     normalize_total32:
+000549 0649 2A470B          16          ld hl,(sector+32)
+00054C 064C ED5B490B        20          ld de,(sector+34)
+       0650                     double_total:
+000550 0650 29              11          add hl,hl
+000551 0651 CB13             8          rl e
+000553 0653 CB12             8          rl d
+000555 0655 D8              11          ret c
+000556 0656 22470B          16          ld (sector+32),hl
+000559 0659 ED53490B        20          ld (sector+34),de
+00055D 065D B7               4          or a
+00055E 065E C9              10          ret
+                                
+                                ; Carry reports transport failure. NZ with carry clear reports a bad FAT header.
+       065F                     check_fat:
+00055F 065F 010000          10          ld bc,0
+000562 0662 21270B          10          ld hl,sector
+000565 0665 3E08             7          ld a,08h
+000567 0667 CDD5CC          17          call m2k_rw_sector
+00056A 066A D8              11          ret c
+00056B 066B 3AD606          13          ld a,(expected_media)
+00056E 066E 21270B          10          ld hl,sector
+000571 0671 BE               7          cp (hl)
+000572 0672 2004            12          jr nz,fat_checked
+000574 0674 23               6          inc hl
+000575 0675 7E               7          ld a,(hl)
+000576 0676 FEFF             7          cp 0FFh
+       0678                     fat_checked:
+000578 0678 37               4          scf
+000579 0679 3F               4          ccf
+00057A 067A C9              10          ret
+                                
+       067B                     bytes_equal:
+00057B 067B 1A               7          ld a,(de)
+00057C 067C BE               7          cp (hl)
+00057D 067D C0              11          ret nz
+00057E 067E 23               6          inc hl
+00057F 067F 13               6          inc de
+000580 0680 10F9            13          djnz bytes_equal
+000582 0682 C9              10          ret
+       0683                     skip_spaces:
+000583 0683 7E               7          ld a,(hl)
+000584 0684 FE20             7          cp ' '
+000586 0686 C0              11          ret nz
+000587 0687 23               6          inc hl
+000588 0688 18F9            12          jr skip_spaces
+                                
+       068A                     usage:
+00058A 068A 112007          10          ld de,msg_usage
+00058D 068D 1812            12          jr finish
+       068F                     unsupported:
+00058F 068F 114D07          10          ld de,msg_dos
+000592 0692 180D            12          jr finish
+       0694                     slot_used:
+000594 0694 117A07          10          ld de,msg_slot
+000597 0697 1808            12          jr finish
+       0699                     io_error:
+000599 0699 119507          10          ld de,msg_io
+00059C 069C 1803            12          jr finish
+       069E                     bad_bpb:
+00059E 069E 11A907          10          ld de,msg_bpb
+       06A1                     finish:
+0005A1 06A1 0E09             7          ld c,9
+0005A3 06A3 CD0500          17          call BDOS
+0005A6 06A6 C30000          10          jp 0
+                                
+                                #if exists TARGET_BDOS_BANK_ENTRY
+0005A9 06A9 C3                  dos_bdos_entry:  db 0C3h
+0005AA 06AA 09CF                                 dw TARGET_BDOS_BANK_ENTRY
+0005AC 06AC D3E1C3              dos_bdos_bank_entry: db 0D3h,TARGET_BDOS_BANK_PORT,0C3h
+0005AF 06AF 49D4                                     dw TARGET_BDOS_IMPL
+                                #else
+                                dos_bdos_entry:  db 0C3h,low TARGET_BDOS_IMPL,high TARGET_BDOS_IMPL
+                                #endif
+0005B1 06B1 C3                  dos_wboot_entry: db 0C3h
+0005B2 06B2 FECF                                 dw TARGET_WBOOT_IMPL
+0005B4 06B4 ED7B                dos_wboot_start: db TARGET_WBOOT_CHECK0,TARGET_WBOOT_CHECK1
+0005B6 06B6 0600                                 db TARGET_WBOOT_CHECK2,TARGET_WBOOT_CHECK3
+0005B8 06B8 FB2A                                 db TARGET_WBOOT_CHECK4,TARGET_WBOOT_CHECK5
+0005BA 06BA C391E6              dos_bpb_entry:   db 0C3h,low TARGET_BPB2DPB_IMPL,high TARGET_BPB2DPB_IMPL
+0005BD 06BD 4D324B48443033      signature:       db "M2KHD03"
+       06C4                     signature_end:
+0005C4 06C4 55AA                signature_boot:  db 055h,0AAh
+0005C6 06C6 0200980020010202    wrapped_offsets: dw 2,098h,0120h,0202h,0
+            0000                
+0005D0 06D0 000000              candidate_start: db 0,0,0
+0005D3 06D3 000000              partition_size: db 0,0,0
+0005D6 06D6 00                  expected_media:  db 0
+0005D7 06D7 00001BCC17CC        dpb:             dw 0,hdd_read,hdd_write
+0005DD 06DD 0000000000000000                     db 0,0,0,0,0,0,0,0,0,0,0,0   ; offsets 06h–11h from BPB2DPB
+            00000000            
+0005E9 06E9 09                                   db 9                        ; HDD, geometry validated once
+0005EA 06EA 00                  dpb_unit:        db 0
+0005EB 06EB 0000                                 dw 0                        ; 14h: data-cluster adjustment
+0005ED 06ED 0000                dpb_config:      dw 0                        ; 16h: LD-hdd configuration pointer
+0005EF 06EF 00000000                             dw 0,0                      ; 18h: unused, 1Ah: current directory
+0005F3 06F3 48444430            dpb_name:        db "HDD0"
+0005F7 06F7 08001BCC17CC        legacy_dpb:      dw 8,hdd_read,hdd_write
+0005FD 06FD F802                                 db 0F8h,2
+0005FF 06FF 0008                                 dw 2048
+000601 0701 000A00000202                         db 0,10,0,0,2,2
+000607 0707 0A00                                 dw 10
+000609 0709 0900                                 db 9,0
+00060B 070B 1200000000000000                     dw 18,0,0,0
+000613 0713 48444430                             db "HDD0"
+000617 0717 00                  unit:            db 0
+000618 0718 07                  drive:           db 7
+000619 0719 00                  offset_index:    db 0
+00061A 071A 00                  legacy_active:   db 0
+00061B 071B 00                  sector_shift:    db 0
+00061C 071C 00                  already_installed: db 0
+00061D 071D 01                  write_enabled:   db 1
+00061E 071E 0000                slot:            dw 0
+                                #if exists TARGET_MZ700
+000620 0720 55736167653A2048    msg_usage:       db "Usage: HDDM7 [0-3] [0-255] [drive] [/R|/W]",13,10,"$"
+            44444D37205B302D    
+            335D205B302D3235    
+            355D205B64726976    
+            655D205B2F527C2F    
+            575D0D0A24          
+00064D 074D 556E737570706F72    msg_dos:         db "Unsupported LSX-Dodgers MZ-700/1500 build.",13,10,"$"
+            746564204C53582D    
+            446F646765727320    
+            4D5A2D3730302F31    
+            353030206275696C    
+            642E0D0A24          
+                                #else
+                                msg_usage:       db "Usage: HDDM2K [0-3] [0-255] [drive] [/R|/W]",13,10,"$"
+                                msg_dos:         db "Unsupported LSX-Dodgers MZ-2000 build.",13,10,"$"
+                                #endif
+00067A 077A 4472697665206973    msg_slot:        db "Drive is already in use.",13,10,"$"
+            20616C7265616479    
+            20696E207573652E    
+            0D0A24              
+000695 0795 5341534920726561    msg_io:          db "SASI read failed.",13,10,"$"
+            64206661696C6564    
+            2E0D0A24            
+0006A9 07A9 556E737570706F72    msg_bpb:         db "Unsupported FAT12/FAT16 BPB, partition or FAT header.",13,10,"$"
+            7465642046415431    
+            322F464154313620    
+            4250422C20706172    
+            746974696F6E206F    
+            7220464154206865    
+            616465722E0D0A24    
+0006E1 07E1 5341534920647269    msg_ok:          db "SASI drive installed read-only.",13,10,"$"
+            766520696E737461    
+            6C6C656420726561    
+            642D6F6E6C792E0D    
+            0A24                
+000703 0803 5341534920647269    msg_write:       db "SASI drive installed read/write.",13,10,"$"
+            766520696E737461    
+            6C6C656420726561    
+            642F77726974652E    
+            0D0A24              
+       0826                     installer_end:
+                                        #if installer_end > 0100h+TARGET_PROGSZ
+                                        #error "MZ-2000 installer overlaps the resident payload"
+                                        #endif
+                                
+000800 CC00                             ORG TARGET_LDSYS,TARGET_PROGSZ
+000800 CC00 C306CF          10          jp TARGET_BDOS_ENTRY
+       CC03                     installed_id:
+000803 CC03 4D324B48443033              db "M2KHD03"
+       CC0A                     resident_write_enabled:
+00080A CC0A 00                          db 0
+00080B CC0B 000000              volume_base: db 0,0,0
+00080E CC0E 000000              volume_size: db 0,0,0
+000811 CC11 0000                fat_primary:   dw 0
+000813 CC13 0000                fat_length:    dw 0
+000815 CC15 00                  fat_copies:    db 0
+000816 CC16 02                  sector_blocks: db 2
+       CC17                     config_end:
+                                
+                                ; LSX disk callback: IX=DPB, CDE=logical LBA, B=count (0 means 256),
+                                ; HL=buffer. On success advance CDE/HL, preserving B. Carry reports errors.
+       CC17                     hdd_write:
+000817 CC17 3E0A             7          ld a,0Ah
+000819 CC19 1802            12          jr hdd_io
+       CC1B                     hdd_read:
+00081B CC1B 3E08             7          ld a,08h
+       CC1D                     hdd_io:
+00081D CC1D F5              11          push af
+00081E CC1E C5              11          push bc
+00081F CC1F D5              11          push de
+000820 CC20 E5              11          push hl
+000821 CC21 DD6E16          19          ld l,(ix+016h)
+000824 CC24 DD6617          19          ld h,(ix+017h)
+000827 CC27 110ACC          10          ld de,resident_write_enabled
+00082A CC2A 010D00          10          ld bc,config_end-resident_write_enabled
+00082D CC2D EDB0                        ldir
+00082F CC2F DD7E13          19          ld a,(ix+013h)
+000832 CC32 CDEECD          17          call sasi_set_drive
+000835 CC35 E1              10          pop hl
+000836 CC36 D1              10          pop de
+000837 CC37 C1              10          pop bc
+000838 CC38 F1              10          pop af
+000839 CC39 F5              11          push af
+00083A CC3A FE0A             7          cp 0Ah
+00083C CC3C 2009            12          jr nz,check_range
+00083E CC3E 3A0ACC          13          ld a,(resident_write_enabled)
+000841 CC41 B7               4          or a
+000842 CC42 2003            12          jr nz,check_range
+000844 CC44 F1              10          pop af
+000845 CC45 37               4          scf
+000846 CC46 C9              10          ret
+       CC47                     check_range:
+000847 CC47 E5              11          push hl
+000848 CC48 D5              11          push de
+000849 CC49 C5              11          push bc
+00084A CC4A 2600             7          ld h,0
+00084C CC4C 68               4          ld l,b
+00084D CC4D 78               4          ld a,b
+00084E CC4E B7               4          or a
+00084F CC4F 2001            12          jr nz,check_count
+000851 CC51 24               4          inc h
+       CC52                     check_count:
+000852 CC52 19              11          add hl,de
+000853 CC53 79               4          ld a,c
+000854 CC54 CE00             7          adc a,0
+000856 CC56 3845            12          jr c,range_error_restore
+000858 CC58 47               4          ld b,a
+000859 CC59 3A10CC          13          ld a,(volume_size+2)
+00085C CC5C B8               4          cp b
+00085D CC5D 383E            12          jr c,range_error_restore
+00085F CC5F 200B            12          jr nz,range_ok
+000861 CC61 ED5B0ECC        20          ld de,(volume_size)
+000865 CC65 B7               4          or a
+000866 CC66 ED52            15          sbc hl,de
+000868 CC68 2802            12          jr z,range_ok
+00086A CC6A 3031            12          jr nc,range_error_restore
+       CC6C                     range_ok:
+00086C CC6C C1              10          pop bc
+00086D CC6D D1              10          pop de
+00086E CC6E E1              10          pop hl
+00086F CC6F F1              10          pop af
+000870 CC70 C5              11          push bc
+       CC71                     sector_loop:
+000871 CC71 C5              11          push bc
+000872 CC72 F5              11          push af
+000873 CC73 CDD5CC          17          call m2k_rw_sector
+000876 CC76 3820            12          jr c,callback_error
+000878 CC78 F1              10          pop af
+000879 CC79 FE0A             7          cp 0Ah
+00087B CC7B 2007            12          jr nz,sector_done
+00087D CC7D F5              11          push af
+00087E CC7E CDA3CC          17          call mirror_fat
+000881 CC81 3815            12          jr c,callback_error
+000883 CC83 F1              10          pop af
+       CC84                     sector_done:
+000884 CC84 C1              10          pop bc
+000885 CC85 13               6          inc de
+000886 CC86 F5              11          push af
+000887 CC87 7A               4          ld a,d
+000888 CC88 B3               4          or e
+000889 CC89 2001            12          jr nz,lba_advanced
+00088B CC8B 0C               4          inc c
+       CC8C                     lba_advanced:
+00088C CC8C 3A16CC          13          ld a,(sector_blocks)
+00088F CC8F 84               4          add a,h
+000890 CC90 67               4          ld h,a
+000891 CC91 F1              10          pop af
+000892 CC92 10DD            13          djnz sector_loop
+000894 CC94 F1              10          pop af                        ; saved BC: restore B, keep advanced C
+000895 CC95 47               4          ld b,a
+000896 CC96 B7               4          or a
+000897 CC97 C9              10          ret
+       CC98                     callback_error:
+000898 CC98 F1              10          pop af
+000899 CC99 C1              10          pop bc
+00089A CC9A C1              10          pop bc
+00089B CC9B 37               4          scf
+00089C CC9C C9              10          ret
+       CC9D                     range_error_restore:
+00089D CC9D C1              10          pop bc
+00089E CC9E D1              10          pop de
+00089F CC9F E1              10          pop hl
+0008A0 CCA0 F1              10          pop af
+0008A1 CCA1 37               4          scf
+0008A2 CCA2 C9              10          ret
+                                
+                                ; DOS flushes only the first FAT. Mirror this part of the volume on write.
+       CCA3                     mirror_fat:
+0008A3 CCA3 79               4          ld a,c
+0008A4 CCA4 B7               4          or a
+0008A5 CCA5 C0              11          ret nz
+0008A6 CCA6 3A15CC          13          ld a,(fat_copies)
+0008A9 CCA9 FE02             7          cp 2
+0008AB CCAB 2802            12          jr z,mirror_check
+0008AD CCAD B7               4          or a
+0008AE CCAE C9              10          ret
+       CCAF                     mirror_check:
+0008AF CCAF E5              11          push hl
+0008B0 CCB0 62               4          ld h,d
+0008B1 CCB1 6B               4          ld l,e
+0008B2 CCB2 ED4B11CC        20          ld bc,(fat_primary)
+0008B6 CCB6 B7               4          or a
+0008B7 CCB7 ED42            15          sbc hl,bc
+0008B9 CCB9 3817            12          jr c,mirror_skip
+0008BB CCBB ED4B13CC        20          ld bc,(fat_length)
+0008BF CCBF B7               4          or a
+0008C0 CCC0 ED42            15          sbc hl,bc
+0008C2 CCC2 300E            12          jr nc,mirror_skip
+0008C4 CCC4 E1              10          pop hl
+0008C5 CCC5 D5              11          push de
+0008C6 CCC6 EB               4          ex de,hl
+0008C7 CCC7 09              11          add hl,bc
+0008C8 CCC8 EB               4          ex de,hl
+0008C9 CCC9 0E00             7          ld c,0
+0008CB CCCB 3E0A             7          ld a,0Ah
+0008CD CCCD CDD5CC          17          call m2k_rw_sector
+0008D0 CCD0 D1              10          pop de
+0008D1 CCD1 C9              10          ret
+       CCD2                     mirror_skip:
+0008D2 CCD2 E1              10          pop hl
+0008D3 CCD3 B7               4          or a
+0008D4 CCD4 C9              10          ret
+                                
+                                ; A=command, CDE=volume-relative LBA, HL=buffer.
+       CCD5                     m2k_rw_sector:
+0008D5 CCD5 C5              11          push bc
+0008D6 CCD6 D5              11          push de
+0008D7 CCD7 E5              11          push hl
+0008D8 CCD8 F5              11          push af
+0008D9 CCD9 EB               4          ex de,hl
+0008DA CCDA 41               4          ld b,c
+0008DB CCDB 3A16CC          13          ld a,(sector_blocks)
+0008DE CCDE 4F               4          ld c,a
+       CCDF                     lba_to_blocks:
+0008DF CCDF 0F               4          rrca
+0008E0 CCE0 3805            12          jr c,add_volume_base
+0008E2 CCE2 29              11          add hl,hl
+0008E3 CCE3 CB10             8          rl b
+0008E5 CCE5 18F8            12          jr lba_to_blocks
+       CCE7                     add_volume_base:
+0008E7 CCE7 ED5B0BCC        20          ld de,(volume_base)
+0008EB CCEB 19              11          add hl,de
+0008EC CCEC 3A0DCC          13          ld a,(volume_base+2)
+0008EF CCEF 88               4          adc a,b
+0008F0 CCF0 5F               4          ld e,a
+0008F1 CCF1 1806            12          jr setup_packet
+                                
+                                ; A=command, BDE=absolute 256-byte block, C=block count, HL=buffer.
+       CCF3                     m2k_rw_absolute:
+0008F3 CCF3 C5              11          push bc
+0008F4 CCF4 D5              11          push de
+0008F5 CCF5 E5              11          push hl
+0008F6 CCF6 F5              11          push af
+0008F7 CCF7 EB               4          ex de,hl
+0008F8 CCF8 58               4          ld e,b
+       CCF9                     setup_packet:
+0008F9 CCF9 F1              10          pop af
+0008FA CCFA F5              11          push af
+0008FB CCFB CD09CE          17          call sasi_setup_rw6
+0008FE CCFE CD64CD          17          call m2k_send_command
+000901 CD01 385C            12          jr c,rw_done
+000903 CD03 F1              10          pop af
+000904 CD04 E1              10          pop hl
+000905 CD05 E5              11          push hl
+000906 CD06 F5              11          push af
+000907 CD07 3AE2CD          13          ld a,(B_SASI_CMD6_NOB)
+00090A CD0A 57               4          ld d,a
+00090B CD0B 1E00             7          ld e,0
+00090D CD0D 01A400          10          ld bc,SASI_PORT_DATA
+000910 CD10 3ADECD          13          ld a,(B_SASI_CMD6)
+000913 CD13 FE08             7          cp 08h
+000915 CD15 2012            12          jr nz,data_out
+       CD17                     data_in:
+000917 CD17 3E24             7          ld a,SASI_PH_DATA_IN
+000919 CD19 CDA3CD          17          call wait_phase
+00091C CD1C 383E            12          jr c,abort_transfer
+00091E CD1E ED78            12          in a,(c)
+000920 CD20 77               7          ld (hl),a
+000921 CD21 23               6          inc hl
+000922 CD22 1B               6          dec de
+000923 CD23 7A               4          ld a,d
+000924 CD24 B3               4          or e
+000925 CD25 20F0            12          jr nz,data_in
+000927 CD27 1810            12          jr close_bus
+       CD29                     data_out:
+000929 CD29 3E20             7          ld a,SASI_PH_DATA_OUT
+00092B CD2B CDA3CD          17          call wait_phase
+00092E CD2E 382C            12          jr c,abort_transfer
+000930 CD30 7E               7          ld a,(hl)
+000931 CD31 ED79            12          out (c),a
+000933 CD33 23               6          inc hl
+000934 CD34 1B               6          dec de
+000935 CD35 7A               4          ld a,d
+000936 CD36 B3               4          or e
+000937 CD37 20F0            12          jr nz,data_out
+       CD39                     close_bus:
+000939 CD39 3E2C             7          ld a,SASI_PH_STATUS
+00093B CD3B CDA3CD          17          call wait_phase
+00093E CD3E 381C            12          jr c,abort_transfer
+000940 CD40 ED78            12          in a,(c)
+000942 CD42 F5              11          push af
+000943 CD43 3E3C             7          ld a,SASI_PH_MSG
+000945 CD45 CDA3CD          17          call wait_phase
+000948 CD48 3811            12          jr c,abort_status
+00094A CD4A ED78            12          in a,(c)
+00094C CD4C 5F               4          ld e,a
+00094D CD4D CD9ACD          17          call wait_free
+000950 CD50 3809            12          jr c,abort_status
+000952 CD52 F1              10          pop af
+000953 CD53 E603             7          and 3                        ; SASI check condition / parity error
+000955 CD55 B3               4          or e
+000956 CD56 2807            12          jr z,rw_done
+000958 CD58 37               4          scf
+000959 CD59 1804            12          jr rw_done
+       CD5B                     abort_status:
+00095B CD5B F1              10          pop af
+       CD5C                     abort_transfer:
+00095C CD5C CDC7CD          17          call reset_bus
+       CD5F                     rw_done:
+00095F CD5F C1              10          pop bc                       ; discard saved command without changing flags
+000960 CD60 E1              10          pop hl
+000961 CD61 D1              10          pop de
+000962 CD62 C1              10          pop bc
+000963 CD63 C9              10          ret
+                                
+       CD64                     m2k_send_command:
+000964 CD64 CD9ACD          17          call wait_free
+000967 CD67 D8              11          ret c
+000968 CD68 3ADCCD          13          ld a,(B_SASI_ID)
+00096B CD6B 01A400          10          ld bc,SASI_PORT_DATA
+00096E CD6E ED79            12          out (c),a
+000970 CD70 3E20             7          ld a,020h
+000972 CD72 CDD6CD          17          call write_control
+000975 CD75 3E20             7          ld a,SASI_BSY
+000977 CD77 1E20             7          ld e,SASI_BSY
+000979 CD79 CDADCD          17          call wait_status
+00097C CD7C 3E00             7          ld a,0                       ; preserve carry from selection wait
+00097E CD7E CDD6CD          17          call write_control
+000981 CD81 D8              11          ret c
+000982 CD82 21DECD          10          ld hl,B_SASI_CMD6
+000985 CD85 01A400          10          ld bc,SASI_PORT_DATA
+000988 CD88 1606             7          ld d,6
+       CD8A                     command_loop:
+00098A CD8A 3E28             7          ld a,SASI_PH_CMD
+00098C CD8C CDA3CD          17          call wait_phase
+00098F CD8F 3836            12          jr c,reset_bus
+000991 CD91 7E               7          ld a,(hl)
+000992 CD92 ED79            12          out (c),a
+000994 CD94 23               6          inc hl
+000995 CD95 15               4          dec d
+000996 CD96 20F2            12          jr nz,command_loop
+000998 CD98 B7               4          or a
+000999 CD99 C9              10          ret
+                                
+       CD9A                     wait_free:
+00099A CD9A AF               4          xor a
+00099B CD9B D5              11          push de
+00099C CD9C 1E20             7          ld e,SASI_BSY
+00099E CD9E CDADCD          17          call wait_status
+0009A1 CDA1 D1              10          pop de
+0009A2 CDA2 C9              10          ret
+       CDA3                     wait_phase:
+0009A3 CDA3 D5              11          push de
+0009A4 CDA4 F680             7          or SASI_REQ
+0009A6 CDA6 1EFC             7          ld e,SASI_PHASE_MASK         ; includes ACK, expected clear
+0009A8 CDA8 CDADCD          17          call wait_status
+0009AB CDAB D1              10          pop de
+0009AC CDAC C9              10          ret
+       CDAD                     wait_status:
+0009AD CDAD C5              11          push bc
+0009AE CDAE E5              11          push hl
+0009AF CDAF 57               4          ld d,a
+0009B0 CDB0 0604             7          ld b,4
+0009B2 CDB2 210000          10          ld hl,0
+       CDB5                     poll_status:
+0009B5 CDB5 AF               4          xor a                        ; IN A,(n) drives A on the upper address byte
+0009B6 CDB6 DBA5            11          in a,(SASI_PORT_STATUS)
+0009B8 CDB8 A3               4          and e
+0009B9 CDB9 BA               4          cp d
+0009BA CDBA 2808            12          jr z,poll_done
+0009BC CDBC 2B               6          dec hl
+0009BD CDBD 7C               4          ld a,h
+0009BE CDBE B5               4          or l
+0009BF CDBF 20F4            12          jr nz,poll_status
+0009C1 CDC1 10F2            13          djnz poll_status
+0009C3 CDC3 37               4          scf
+       CDC4                     poll_done:
+0009C4 CDC4 E1              10          pop hl
+0009C5 CDC5 C1              10          pop bc
+0009C6 CDC6 C9              10          ret
+       CDC7                     reset_bus:
+0009C7 CDC7 3E48             7          ld a,048h
+0009C9 CDC9 CDD6CD          17          call write_control
+0009CC CDCC 0600             7          ld b,0
+       CDCE                     reset_delay:
+0009CE CDCE 10FE            13          djnz reset_delay
+0009D0 CDD0 AF               4          xor a
+0009D1 CDD1 CDD6CD          17          call write_control
+0009D4 CDD4 37               4          scf
+0009D5 CDD5 C9              10          ret
+       CDD6                     write_control:
+0009D6 CDD6 01A500          10          ld bc,SASI_PORT_CTRL
+0009D9 CDD9 ED79            12          out (c),a
+0009DB CDDB C9              10          ret
+                                
+                                        include "sasi_poll.asm"
+                                ;----------------------------------------------------------------------------
+                                ;X1/turbo SASI handler
+                                ;
+                                ;ArdSCSino-stm32を使用する場合の"./scsi-config.txt"の設定
+                                ;　４行目(Mode): "1" (X1turbo)
+                                ;　５行目(Wait): "0" (0 usec)
+                                ;長いウェイトを設定すると動作しません
+                                ;----------------------------------------------------------------------------
+                                
+                                ;----------------------------------------------------------------------------
+                                ;X1turbo I/O assign
+                                #if exists M2K_BUILD
+                                ; MZ-2000 supplies its own port and phase handling in hddm2k.asm.
+                                #else
+                                IO_SASI_DATA        equ 0fd0h
+                                IO_SASI_STS     equ 0fd1h
+                                IO_SASI_SEL_OFF     equ 0fd1h
+                                IO_SASI_RESET       equ 0fd2h
+                                IO_SASI_SEL_ON      equ 0fd3h
+                                
+                                ;STS reg. bit assign
+                                IO_SASI_STS_MSG     equ 0x10
+                                IO_SASI_STS_CXD     equ 0x08
+                                IO_SASI_STS_IXO     equ 0x04
+                                IO_SASI_STS_BSY     equ 0x02
+                                IO_SASI_STS_REQ     equ 0x01
+                                #endif
+                                
+                                ;----------------------------------------------------------------------------
+                                ;work area
+                                ;
+       CDDC                     B_SASI_ID:
+0009DC CDDC 00                      db  00h     ;target ID byte
+       CDDD                     B_SASI_CMD_SIZE:
+0009DD CDDD 06                      db  6       ;command length
+                                ;command data
+       CDDE                     B_SASI_CMD6:
+0009DE CDDE 08                      db  08h     ;READ 08/WRITE 0A
+       CDDF                     B_SASI_CMD6_LUN_LAD2:
+0009DF CDDF 00                      db  00h     ;LUN[2:0],LAD[20:16]
+       CDE0                     B_SASI_CMD6_LAD1:
+0009E0 CDE0 00                      db  00h     ;LAD[15: 8]
+       CDE1                     B_SASI_CMD6_LAD0:
+0009E1 CDE1 00                      db  00h     ;LAD[ 7: 0]
+       CDE2                     B_SASI_CMD6_NOB:
+0009E2 CDE2 00                      db  00h     ;number of blocks
+       CDE3                     B_SASI_CMD6_CTRL:
+0009E3 CDE3 00                      db  00h     ;control
+0009E4 CDE4 0000000000000000        db  0,0,0,0,0,0,0,0,0,0 ;max 16 bytes
+            0000                
+                                
+                                ;----------------------------------------------------------------------------
+                                ;SASI SELECT DRIVE & LUN
+                                ;ドライブ番号(ID,LUN)の設定
+                                ;in
+                                ;    A : drive number (ID*2 +LUN)
+       CDEE                     sasi_set_drive:
+0009EE CDEE 47               4      ld  b,a
+0009EF CDEF AF               4      xor a           ;LUN=0
+                                ;drive number -> LUB,SASI-ID
+0009F0 CDF0 CB38             8      srl b
+0009F2 CDF2 3002            12      jr  nc,$+4
+0009F4 CDF4 3E20             7      ld  a,0x20      ;LUN=1
+0009F6 CDF6 32DFCD          13      ld  (B_SASI_CMD6_LUN_LAD2),a
+0009F9 CDF9 3E80             7      ld  a,0x80      ;SELECTION BITMASK
+0009FB CDFB 04               4      inc b
+       CDFC                     SASI_id_l:
+0009FC CDFC 07               4      rlca
+0009FD CDFD 10FD            13      djnz    SASI_id_l
+                                ;SASI ID set
+                                ;   or  0x80        ;INITIATOR ID
+0009FF CDFF 32DCCD          13      ld  (B_SASI_ID),a
+000A02 CE02 C9              10      ret
+                                
+                                ;----------------------------------------------------------------------------
+                                ;setup SASI WRITE(6)
+                                ;in
+                                ;   EHL : LogicalBlockAddress (LBA[20:0])
+                                ;    C  : number of blocks
+       CE03                     sasi_setup_write6:
+000A03 CE03 3E0A             7      ld  a,0Ah           ;WRITE(6)
+000A05 CE05 1802            12      jr  sasi_setup_rw6
+                                ;----------------------------------------------------------------------------
+                                ;setup SASI READ(6)
+                                ;in
+                                ;   EHL : LogicalBlockAddress (LBA[20:0])
+                                ;    C  : number of blocks
+       CE07                     sasi_setup_read6:
+000A07 CE07 3E08             7      ld  a,08h           ;READ(6)
+       CE09                     sasi_setup_rw6:
+000A09 CE09 32DECD          13      ld  (B_SASI_CMD6),a
+000A0C CE0C 0600             7      ld  b,0x00                  ;CTRL byte
+000A0E CE0E ED43E2CD        20      ld  (B_SASI_CMD6_NOB),bc    ;NOB,CTRL
+                                ;
+000A12 CE12 3ADFCD          13      ld  a,(B_SASI_CMD6_LUN_LAD2);LUN/LAD2
+000A15 CE15 E6E0             7      and 0xe0
+000A17 CE17 B3               4      or  e
+000A18 CE18 32DFCD          13      ld  (B_SASI_CMD6_LUN_LAD2),a
+000A1B CE1B 7D               4      ld  a,l                     ;swap
+000A1C CE1C 6C               4      ld  l,h
+000A1D CE1D 67               4      ld  h,a
+000A1E CE1E 22E0CD          16      ld  (B_SASI_CMD6_LAD1),hl
+                                ;set command size
+000A21 CE21 3E06             7      ld  a,6
+000A23 CE23 32DDCD          13      ld  (B_SASI_CMD_SIZE),a
+000A26 CE26 C9              10      ret
+                                
+                                ;----------------------------------------------------------------------------
+                                ;SASI OPEN BUS , send command
+                                ;in
+                                ;   HL : command data
+                                ;   A  : command size
+                                ;out
+                                ;   CF : 1=timeout error
+                                ;   A  : SASI BUS status
+                                #if exists M2K_BUILD
+                                ; Only the SASI ID/LUN and command builders above are shared.
+                                #else
+                                sasi_cmd_n_open:
+                                    ld  (B_SASI_CMD_SIZE),a
+                                sasi_cmd6_open:
+                                ;selection
+                                    ld  a,(B_SASI_ID)
+                                    ld  bc,IO_SASI_SEL_ON
+                                    out (c),a
+                                ;WAIT BUSY
+                                    ld  de,IO_SASI_STS_BSY*0x0101
+                                    ld  b,3             ;タイムアウト短めに
+                                    call    wait_sasi_3
+                                    ld  a,c             ;BUS STS
+                                    ret c
+                                ;selection off
+                                    ld  a,high IO_SASI_SEL_OFF
+                                    out (low IO_SASI_SEL_OFF),a
+                                ;0A : CMD 
+                                ;0B : CMD & REQ
+                                    ld  d,IO_SASI_STS_CXD | IO_SASI_STS_BSY | IO_SASI_STS_REQ
+                                    call    wait_sasi
+                                    jr  c,sasi_phase_error
+                                ;command tx
+                                    ld  hl,B_SASI_CMD6
+                                    ld  a,(B_SASI_CMD_SIZE)
+                                    ld  e,a
+                                    ld  d,0
+                                    call    sasi_tx
+                                    jr  c,sasi_phase_error
+                                ;07 : DATA_IN
+                                ;03 : DATA_OUT
+                                ;0F : STATUS
+                                    ld  de,IO_SASI_STS_REQ*0x0101
+                                    call    wait_sasi_2 ;CF=tmeout error
+                                    jr  c,sasi_phase_error
+                                ;data phase ok
+                                get_scsi_bus_status:
+                                    ld  a,high IO_SASI_STS
+                                    in  a,(low IO_SASI_STS)
+                                    and 1fh     ;CF=0
+                                    ret
+                                ;
+                                sasi_phase_error:
+                                    call    get_scsi_bus_status
+                                    scf
+                                    ret
+                                
+                                ;----------------------------------------------------------------------------
+                                ;sasi datain/dataout
+                                ;----------------------------------------------------------------------------
+                                
+                                ;----------------------------------------------------------------------------
+                                ;SASI CLOSE BUS , receive STATUS & MESSAGE
+                                ;out
+                                ;   CF  : 1=error
+                                ;   H   : message byte
+                                ;   L   : status byte
+                                ;   ZF  : 1= STS==MSG==0x00
+                                ;
+                                sasi_close:
+                                    ld  d,0Fh           ;STATUS IN,REQ
+                                    call    sasi_rx_phase_byte
+                                    ret c
+                                    ld  l,a
+                                    push    hl
+                                    ld  d,1Fh           ;MSG IN,REQ
+                                    call    sasi_rx_phase_byte
+                                    pop hl
+                                    ret c
+                                    ld  h,a
+                                    or  l
+                                    ret
+                                
+                                ;------------------------------------
+                                ;wait phase & receive byte
+                                ;in:
+                                ;   D : STS match byte
+                                ;out
+                                ;   CF  : 1=timeout
+                                ;   A   : SASI receive data
+                                sasi_rx_phase_byte:
+                                    call    wait_sasi
+                                    ret c
+                                    ld  a,high IO_SASI_DATA
+                                    in  a,(low IO_SASI_DATA)
+                                    or  a       ;CF=0
+                                    ret
+                                
+                                ;----------------------------------------------------------------------------
+                                ;SASI 条件待ち合わせ
+                                ;in
+                                ;   D : STS match byte
+                                wait_sasi:
+                                    ld  e,1fh       ;mask all bits
+                                ;in
+                                ;   E : STS mask byte
+                                wait_sasi_2:
+                                ;   ld  b,3     ;timeout count High
+                                    ld  b,10        ;timeout count High
+                                ;in
+                                ;   B : timeout time
+                                ;out
+                                ;   C  : BUS STS
+                                ;   CF : 1=timeout error,(reset bus)
+                                wait_sasi_3:
+                                    ld  hl,0        ;timeout count low
+                                wait_sasi_l:
+                                    ld  a,high IO_SASI_STS
+                                    in  a,(low IO_SASI_STS)
+                                    ld  c,a         ;save STS
+                                    and e           ;mask
+                                    cp  d           ;comapre
+                                    ret z           ;match
+                                    dec hl
+                                    ld  a,h
+                                    or  l
+                                    jr  nz,wait_sasi_l
+                                    djnz    wait_sasi_l
+                                ;   jr  sasi_reest
+                                
+                                ;----------------------------------------------------------------------------
+                                ;reset SASI BUS
+                                sasi_reest:
+                                    ld  bc,IO_SASI_SEL_OFF
+                                    out (c),a
+                                    ld  bc,IO_SASI_RESET
+                                    out (c),a
+                                    ld  b,0
+                                    djnz    $
+                                    scf
+                                    ret
+                                #endif
+[EOF:sasi_poll.asm:SHIFT_JIS]
+       CE27                     mount_configs:
+000A27 CE27                             ds 8*CONFIG_SIZE,0
+       CEA7                     endadr:
+                                        #if config_end-resident_write_enabled > CONFIG_SIZE
+                                        #error "MZ-2000 per-drive configuration exceeds its slot"
+                                        #endif
+                                        #if endadr > TARGET_BDOS_ENTRY
+                                        #error "MZ-2000 resident payload exceeds its reservation"
+                                        #endif
+                                
+                                        ; Transient scratch area, past the input COM's resident payload.
+       0B27                     sector              EQU 0100h+TARGET_PROGSZ+(mount_configs-TARGET_LDSYS)
+       1327                     installer_stack_end EQU sector+2048
+[EOF:hddm2k.asm:UTF_8]
+[EOF:hddm7.asm:UTF_8]
